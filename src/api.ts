@@ -104,6 +104,7 @@ export async function searchItems(query: string, limit = 40): Promise<SearchResp
       totalIndexed: PREVIEW_DEMO_ITEMS.length,
       elapsedUs: 380,
       activeFilter: onlyAi ? "ai:" : onlyProj ? "p:" : onlyFile ? "f:" : "all",
+      queryWarning: null,
     };
   }
   return invoke<SearchResponse>("search_items", { query, limit });

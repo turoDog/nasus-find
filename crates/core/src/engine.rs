@@ -99,13 +99,22 @@ impl SearchEngine {
     }
 
     pub fn search(&self, raw_query: &str, limit: usize) -> SearchResponse {
+        let parsed = ParsedQuery::parse(raw_query);
+        self.search_parsed(&parsed, limit)
+    }
+
+    pub fn search_at(&self, raw_query: &str, limit: usize, now_secs: u64) -> SearchResponse {
+        let parsed = ParsedQuery::parse_at(raw_query, now_secs);
+        self.search_parsed(&parsed, limit)
+    }
+
+    fn search_parsed(&self, parsed: &ParsedQuery, limit: usize) -> SearchResponse {
         let started = Instant::now();
         let cap = if limit == 0 {
             DEFAULT_RESULT_LIMIT
         } else {
             limit.min(MAX_RESULT_LIMIT)
         };
-        let parsed = ParsedQuery::parse(raw_query);
 
         let mut scored: Vec<(i32, u64, usize, &'static str)> = Vec::new();
         for (idx, entry) in self.entries.iter().enumerate() {
@@ -114,7 +123,7 @@ impl SearchEngine {
                 .get(&entry.path_lower)
                 .copied()
                 .unwrap_or(0);
-            if let Some((score, reason)) = score_entry(entry, &parsed, hits) {
+            if let Some((score, reason)) = score_entry(entry, parsed, hits) {
                 scored.push((score, entry.modified_secs, idx, reason));
             }
         }
@@ -152,6 +161,7 @@ impl SearchEngine {
             total_indexed: self.entries.len(),
             elapsed_us: started.elapsed().as_micros() as u64,
             active_filter: parsed.active_filter_label(),
+            query_warning: parsed.warning.clone(),
         }
     }
 

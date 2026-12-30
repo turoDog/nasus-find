@@ -20,6 +20,7 @@ export interface SearchResponse {
   totalIndexed: number;
   elapsedUs: number;
   activeFilter: string;
+  queryWarning?: string | null;
 }
 
 export interface AiMessage {

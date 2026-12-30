@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 ignore = "0.4"
 pinyin = "0.11"
+regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 

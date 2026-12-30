@@ -13,7 +13,8 @@ pub use ai_sessions::{
 pub use engine::{SearchEngine, DEFAULT_RESULT_LIMIT, MAX_RESULT_LIMIT};
 pub use fs_scanner::{default_scan_roots, entry_from_path, scan_roots};
 pub use matcher::{
-    build_ai_session_entry, build_entry, extract_camel_initials, extract_pinyin, ParsedQuery,
+    build_ai_session_entry, build_entry, clean_pasted_query, extract_camel_initials,
+    extract_pinyin, wildcard_match, ParsedQuery,
 };
 pub use model::{
     AiMessage, EngineStats, IndexedEntry, ItemKind, PreviewPayload, SearchResponse, SearchResult,
@@ -285,5 +286,118 @@ mod tests {
         assert_eq!(engine2.frecency_count(), 1);
         let top = engine2.search("", 10);
         assert_eq!(top.items[0].name, "系统架构文档.md");
+    }
+
+    #[test]
+    fn supports_advanced_oil_find_windows_search_syntax() {
+        // Fixed reference time: 2026-12-30 12:00:00 UTC = 1798632000
+        let now: u64 = 1_798_632_000;
+        let today_ts = now - 3600;
+        let old_ts = now - 40 * 86_400;
+
+        let mut engine = SearchEngine::new();
+        let entries = vec![
+            build_entry(
+                &PathBuf::from(r"D:\projects\nasus-find\README.md"),
+                ItemKind::File,
+                4 * 1024,
+                today_ts,
+                None,
+            )
+            .unwrap(),
+            build_entry(
+                &PathBuf::from(r"D:\projects\nasus-find\node_modules\pkg\README.md"),
+                ItemKind::File,
+                2 * 1024,
+                today_ts,
+                None,
+            )
+            .unwrap(),
+            build_entry(
+                &PathBuf::from(r"D:\projects\nasus-find\Makefile"),
+                ItemKind::File,
+                512,
+                old_ts,
+                None,
+            )
+            .unwrap(),
+            build_entry(
+                &PathBuf::from(r"D:\media\IMG_0042.png"),
+                ItemKind::File,
+                3 * 1024 * 1024,
+                today_ts,
+                None,
+            )
+            .unwrap(),
+            build_entry(
+                &PathBuf::from(r"D:\projects\api\UserService.java"),
+                ItemKind::File,
+                12 * 1024 * 1024,
+                old_ts,
+                None,
+            )
+            .unwrap(),
+        ];
+        engine.replace_entries(entries, vec![r"D:\projects".to_string()], 8);
+
+        // NOT exclusion: readme !node_modules
+        let excluded = engine.search_at("readme !node_modules", 10, now);
+        assert_eq!(excluded.items.len(), 1);
+        assert_eq!(excluded.items[0].path, r"D:\projects\nasus-find\README.md");
+
+        // OR operator: makefile | *.png
+        let or_res = engine.search_at("makefile | *.png", 10, now);
+        assert_eq!(or_res.items.len(), 2);
+
+        // Multi-extension: ext:java;png
+        let multi_ext = engine.search_at("ext:java;png", 10, now);
+        assert_eq!(multi_ext.items.len(), 2);
+
+        // No extension: noext:
+        let noext = engine.search_at("noext:", 10, now);
+        assert_eq!(noext.items.len(), 1);
+        assert_eq!(noext.items[0].name, "Makefile");
+
+        // Semantic kind: kind:image
+        let imgs = engine.search_at("kind:image", 10, now);
+        assert_eq!(imgs.items.len(), 1);
+        assert_eq!(imgs.items[0].name, "IMG_0042.png");
+
+        // Size filter: size:>10mb and range size:1mb..5mb
+        let big = engine.search_at("size:>10mb", 10, now);
+        assert_eq!(big.items.len(), 1);
+        assert_eq!(big.items[0].name, "UserService.java");
+        let mid = engine.search_at("size:1mb..5mb", 10, now);
+        assert_eq!(mid.items.len(), 1);
+        assert_eq!(mid.items[0].name, "IMG_0042.png");
+
+        // Date filter: dm:today
+        let recent = engine.search_at("dm:today !node_modules", 10, now);
+        assert_eq!(recent.items.len(), 2);
+
+        // Regex with internal pipe (must not be split as OR)
+        let re_hit = engine.search_at(r"regex:^(IMG_\d+\.png|Makefile)$", 10, now);
+        assert_eq!(re_hit.items.len(), 2);
+        assert!(re_hit.query_warning.is_none());
+
+        // Invalid regex returns warning gracefully without matching everything
+        let bad_re = engine.search_at("regex:[unclosed", 10, now);
+        assert!(bad_re.items.is_empty());
+        assert!(bad_re.query_warning.is_some());
+
+        // Windows drive path scope
+        let scoped = engine.search_at(r"D:\projects\api\ java", 10, now);
+        assert_eq!(scoped.items.len(), 1);
+        assert_eq!(scoped.items[0].name, "UserService.java");
+
+        // Smart pasted path cleanup (file:/// and :line:col)
+        assert_eq!(
+            clean_pasted_query(r#"file:///D:/projects/nasus-find/README.md"#),
+            "D:/projects/nasus-find/README.md"
+        );
+        assert_eq!(
+            clean_pasted_query(r#""D:\projects\api\UserService.java":42:10"#),
+            r"D:\projects\api\UserService.java"
+        );
     }
 }

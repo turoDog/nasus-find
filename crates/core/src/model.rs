@@ -54,6 +54,7 @@ pub struct SearchResponse {
     pub total_indexed: usize,
     pub elapsed_us: u64,
     pub active_filter: String,
+    pub query_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

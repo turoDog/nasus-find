@@ -97,9 +97,20 @@ export function renderHighlightedLine(line: string, language: string | null): Re
 
 export function renderMatchedText(text: string, rawQuery: string): ReactNode {
   const cleaned = rawQuery
-    .split(/\s+/)
-    .filter((t) => t && !/^(f:|p:|ai:|d:|ext:)/i.test(t))
-    .map((t) => t.toLowerCase());
+    .split(/[\s|]+/)
+    .filter(
+      (t) =>
+        t &&
+        !t.startsWith("!") &&
+        !t.includes("*") &&
+        !t.includes("?") &&
+        !/^(f:|file:|p:|ai:|d:|folder:|ext:|noext:|kind:|size:|dm:|in:|regex:)/i.test(
+          t
+        ) &&
+        !/^[a-z]:[\\/]/i.test(t)
+    )
+    .map((t) => t.replace(/^"|"$/g, "").toLowerCase())
+    .filter(Boolean);
 
   if (cleaned.length === 0) return text;
 

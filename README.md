@@ -31,13 +31,23 @@ cargo build -p nasus-find --release --features custom-protocol
 
 构建产物位于 `target\release\nasus-find.exe`。
 
+## 搜索语法（支持零内存增长实时过滤）
+
+- **布尔与排除**：空格 AND（支持 `"带空格词组"`）、竖线 OR（`makefile | *.rs`）、感叹号 NOT（`readme !node_modules`）
+- **通配符与正则**：`*.rs`、`User*Service.java`、`regex:^IMG_\d+`
+- **后缀与类别**：`ext:rs;ts;tsx`、`noext:`、`kind:code|doc|image|video|audio|archive|config`、`file:` / `folder:` / `p:` / `ai:`
+- **大小与日期**：`size:>10mb`、`size:1mb..5mb`、`size:empty`、`dm:today`、`dm:7d`、`dm:2026-12-01..2026-12-30`
+- **Windows 路径限定与智能粘贴**：`D:\projects\ matcher`、`in:nasus`、`~/Desktop/`；直接粘贴 `file:///...`、引号路径或 `:行号:列号` 自动清洗定位
+
 ## 常用快捷键
 
 - `Alt + Space`（若被占用自动回退至 `Ctrl + Shift + Space`）：全局呼出 / 隐藏居中悬浮搜索框
-- `↑` / `↓`：切换结果，`Enter`：默认程序打开，`Tab`：高亮开发者动作栏
-- `Ctrl + E`：用 Cursor / VS Code 打开，`Ctrl + T`：在 Windows Terminal / PowerShell 打开目录
-- `Ctrl + O`：在资源管理器中定位，`Ctrl + C`：复制完整路径，`Esc`：清空输入或隐藏窗口
-- 查询前缀：`f:` 仅文件、`p:` 仅 Git 仓库、`ai:` AI 会话、`ext:rs` 按后缀筛选
+- `Ctrl + /` 或 `F1`：打开 / 关闭应用内搜索语法与快捷键速查浮层（点击示例可直接填入）
+- `Ctrl + ,`：打开 / 关闭索引目录与偏好设置，`F5` / `Ctrl + R`：后台重扫索引
+- `↑` / `↓` 或 `Ctrl + N` / `Ctrl + P`：切换结果，`PageUp` / `PageDown`：快速翻页，`Ctrl + Tab`：循环切换顶部范围标签
+- `Alt + 1` ~ `Alt + 9`：一键直接打开列表第 1--9 项，`Alt + P`：展开 / 折叠右侧预览，`Ctrl + L`：回到搜索框全选
+- `Enter`：默认程序打开，`Ctrl + Enter` / `Ctrl + O`：资源管理器定位，`Ctrl + E`：IDE 打开，`Ctrl + T`：终端进入目录
+- `Ctrl + C`：复制完整路径或 AI 对话，`Ctrl + Shift + C`：仅复制文件名，`Esc`：逐级返回或隐藏窗口
 
 ## 相关文档
 

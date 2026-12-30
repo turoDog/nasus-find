@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+} from "react";
 import {
   Check,
   Code2,
@@ -8,7 +15,9 @@ import {
   Folder,
   FolderOpen,
   GitBranch,
+  HelpCircle,
   Moon,
+  PanelRight,
   RefreshCw,
   Search,
   Settings,
@@ -29,8 +38,10 @@ import {
   rebuildIndex,
   searchItems,
 } from "./api";
+import appIconUrl from "./assets/app-icon.png";
 import { SessionPreview } from "./SessionPreview";
 import { SettingsPanel } from "./SettingsPanel";
+import { SyntaxHelpModal } from "./SyntaxHelpModal";
 import { renderHighlightedLine, renderMatchedText } from "./syntax";
 import type {
   DeveloperAction,
@@ -91,39 +102,32 @@ function kindText(kind: ItemKind, ext: string | null): string {
   return ext ? `${ext.toUpperCase()} 文件` : "文件";
 }
 
+function cleanPastedText(raw: string): string | null {
+  let s = raw.trim();
+  if (!s || s.includes("\n")) return null;
+  const orig = s;
+
+  if (/^file:\/\/\//i.test(s)) {
+    s = decodeURIComponent(s.replace(/^file:\/\/\//i, ""));
+  }
+
+  // Strip surrounding quotes and trailing :line or :line:col (e.g. "D:\a\App.tsx":42:10)
+  const strippedQuotes = s.replace(/^"(.*)"(?=(?::\d+){1,2}$|$)/, "$1");
+  s = strippedQuotes.replace(/(?<=[A-Za-z0-9._\u4e00-\u9fa5])(?::\d+){1,2}$/, "");
+
+  return s !== orig ? s : null;
+}
+
 function BrandMark() {
   return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
+    <img
+      src={appIconUrl}
+      alt=""
+      width={22}
+      height={22}
       aria-hidden="true"
-      className="shrink-0"
-    >
-      <rect
-        x="2.5"
-        y="2.5"
-        width="19"
-        height="19"
-        rx="5.5"
-        stroke="var(--accent)"
-        strokeWidth="1.75"
-      />
-      <circle
-        cx="11"
-        cy="11"
-        r="4.25"
-        stroke="var(--text-primary)"
-        strokeWidth="1.75"
-      />
-      <path
-        d="M14.3 14.3L17.5 17.5"
-        stroke="var(--accent)"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
-    </svg>
+      className="h-[22px] w-[22px] shrink-0 object-contain"
+    />
   );
 }
 
@@ -161,11 +165,14 @@ export default function App() {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [elapsedUs, setElapsedUs] = useState(0);
+  const [queryWarning, setQueryWarning] = useState<string | null>(null);
   const [stats, setStats] = useState<EngineStats | null>(null);
   const [shortcutLabel, setShortcutLabel] = useState("Alt+Space");
   const [preview, setPreview] = useState<PreviewPayload | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [wrapLines, setWrapLines] = useState(true);
+  const [showPreview, setShowPreview] = useState(true);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSnapshot, setSettingsSnapshot] =
     useState<SettingsSnapshot | null>(null);
@@ -210,6 +217,7 @@ export default function App() {
         const res = await searchItems(q, 40);
         setResults(res.items);
         setElapsedUs(res.elapsedUs);
+        setQueryWarning(res.queryWarning ?? null);
         setSelectedIndex((prev) =>
           res.items.length === 0 ? 0 : Math.min(prev, res.items.length - 1)
         );
@@ -341,27 +349,46 @@ export default function App() {
     [selectedItem, preview, showToast]
   );
 
-  const applyFilterPrefix = (prefix: string) => {
-    const cleaned = query.replace(/^(f:|p:|ai:|d:)\s*/i, "");
-    const next = prefix ? `${prefix} ${cleaned}`.trimStart() : cleaned;
-    setQuery(next);
-    setSelectedIndex(0);
-    inputRef.current?.focus();
-  };
+  const applyFilterPrefix = useCallback(
+    (prefix: string) => {
+      const cleaned = query.replace(/^(f:|file:|p:|ai:|d:|folder:)\s*/i, "");
+      const next = prefix ? `${prefix} ${cleaned}`.trimStart() : cleaned;
+      setQuery(next);
+      setSelectedIndex(0);
+      inputRef.current?.focus();
+    },
+    [query]
+  );
 
   const activePrefix = useMemo(() => {
     const lower = query.trimStart().toLowerCase();
-    if (lower.startsWith("f:")) return "f:";
+    if (lower.startsWith("f:") || lower.startsWith("file:")) return "f:";
     if (lower.startsWith("p:")) return "p:";
     if (lower.startsWith("ai:")) return "ai:";
     return "";
   }, [query]);
 
+  const handleInputPaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData("text");
+    const cleaned = cleanPastedText(pasted);
+    if (cleaned) {
+      e.preventDefault();
+      setQuery(cleaned);
+      setSelectedIndex(0);
+      showToast("已自动清洗粘贴路径");
+    }
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const keyLower = e.key.toLowerCase();
+
       if (e.key === "Escape") {
         e.preventDefault();
-        if (settingsOpen) {
+        if (helpOpen) {
+          setHelpOpen(false);
+          window.setTimeout(() => inputRef.current?.focus(), 0);
+        } else if (settingsOpen) {
           setSettingsOpen(false);
           window.setTimeout(() => inputRef.current?.focus(), 0);
         } else if (document.activeElement !== inputRef.current) {
@@ -372,6 +399,54 @@ export default function App() {
         } else {
           void hideWindow();
         }
+        return;
+      }
+
+      if ((e.ctrlKey && !e.altKey && e.key === "/") || e.key === "F1") {
+        e.preventDefault();
+        setHelpOpen((v) => !v);
+        return;
+      }
+
+      if (e.ctrlKey && !e.altKey && e.key === ",") {
+        e.preventDefault();
+        setHelpOpen(false);
+        setSettingsOpen((open) => {
+          const next = !open;
+          if (next) void refreshSettings();
+          return next;
+        });
+        return;
+      }
+
+      if (
+        e.key === "F5" ||
+        (e.ctrlKey && !e.altKey && !e.shiftKey && keyLower === "r")
+      ) {
+        e.preventDefault();
+        void rebuildIndex();
+        showToast("正在后台重新扫描工作区...");
+        return;
+      }
+
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && keyLower === "l") {
+        e.preventDefault();
+        setHelpOpen(false);
+        setSettingsOpen(false);
+        window.setTimeout(() => {
+          inputRef.current?.focus();
+          inputRef.current?.select();
+        }, 0);
+        return;
+      }
+
+      if (e.ctrlKey && e.key === "Tab" && !settingsOpen && !helpOpen) {
+        e.preventDefault();
+        const curIdx = SCOPE_TABS.findIndex((t) => t.prefix === activePrefix);
+        const dir = e.shiftKey ? -1 : 1;
+        const nextTab =
+          SCOPE_TABS[(curIdx + dir + SCOPE_TABS.length) % SCOPE_TABS.length];
+        applyFilterPrefix(nextTab.prefix);
         return;
       }
 
@@ -387,6 +462,7 @@ export default function App() {
 
         if (
           !settingsOpen &&
+          !helpOpen &&
           !e.shiftKey &&
           document.activeElement === inputRef.current &&
           openBtnRef.current
@@ -412,38 +488,80 @@ export default function App() {
         return;
       }
 
-      if (settingsOpen) return;
+      if (settingsOpen || helpOpen) return;
 
-      if (e.key === "ArrowDown") {
+      if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+        if (keyLower === "p") {
+          e.preventDefault();
+          setShowPreview((v) => !v);
+          return;
+        }
+        if (e.key >= "1" && e.key <= "9") {
+          const idx = Number(e.key) - 1;
+          const target = results[idx];
+          if (target) {
+            e.preventDefault();
+            setSelectedIndex(idx);
+            void executeAction(target.path, "open")
+              .then((msg) => {
+                showToast(msg);
+                window.setTimeout(() => void hideWindow(), 120);
+              })
+              .catch((err) => showToast(String(err)));
+          }
+          return;
+        }
+      }
+
+      if (
+        e.key === "ArrowDown" ||
+        (e.ctrlKey && !e.altKey && !e.shiftKey && keyLower === "n")
+      ) {
         e.preventDefault();
         setSelectedIndex((prev) =>
           results.length === 0 ? 0 : (prev + 1) % results.length
         );
-      } else if (e.key === "ArrowUp") {
+      } else if (
+        e.key === "ArrowUp" ||
+        (e.ctrlKey && !e.altKey && !e.shiftKey && keyLower === "p")
+      ) {
         e.preventDefault();
         setSelectedIndex((prev) =>
           results.length === 0 ? 0 : (prev - 1 + results.length) % results.length
         );
-      } else if (
-        e.key === "Enter" &&
-        selectedItem &&
-        document.activeElement === inputRef.current
-      ) {
+      } else if (e.key === "PageDown") {
         e.preventDefault();
-        void handleAction("open");
-      } else if (e.ctrlKey && !e.shiftKey && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (key === "o" && selectedItem) {
+        setSelectedIndex((prev) =>
+          results.length === 0 ? 0 : Math.min(results.length - 1, prev + 8)
+        );
+      } else if (e.key === "PageUp") {
+        e.preventDefault();
+        setSelectedIndex((prev) => Math.max(0, prev - 8));
+      } else if (e.key === "Enter" && selectedItem) {
+        if (e.ctrlKey) {
           e.preventDefault();
           void handleAction("reveal");
-        } else if (key === "t" && selectedItem) {
+        } else if (document.activeElement === inputRef.current) {
+          e.preventDefault();
+          void handleAction("open");
+        }
+      } else if (e.ctrlKey && e.shiftKey && !e.altKey && keyLower === "c") {
+        if (selectedItem) {
+          e.preventDefault();
+          copyArbitraryText(selectedItem.name, "已复制文件名");
+        }
+      } else if (e.ctrlKey && !e.shiftKey && !e.altKey) {
+        if (keyLower === "o" && selectedItem) {
+          e.preventDefault();
+          void handleAction("reveal");
+        } else if (keyLower === "t" && selectedItem) {
           e.preventDefault();
           void handleAction("terminal");
-        } else if (key === "e" && selectedItem) {
+        } else if (keyLower === "e" && selectedItem) {
           e.preventDefault();
           void handleAction("ide");
         } else if (
-          key === "c" &&
+          keyLower === "c" &&
           selectedItem &&
           !window.getSelection()?.toString()
         ) {
@@ -455,7 +573,19 @@ export default function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [results.length, selectedItem, handleAction, query, settingsOpen]);
+  }, [
+    results,
+    selectedItem,
+    handleAction,
+    copyArbitraryText,
+    query,
+    settingsOpen,
+    helpOpen,
+    activePrefix,
+    applyFilterPrefix,
+    refreshSettings,
+    showToast,
+  ]);
 
   const previewLines = useMemo(() => {
     if (!preview?.content) return [];
@@ -516,23 +646,48 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-3 text-[13px]">
+          <div className="flex items-center gap-2 text-[13px]">
             <span
-              className="pointer-events-none"
+              className="pointer-events-none pr-1"
               style={{ color: "var(--text-muted)" }}
             >
               {shortcutLabel}
             </span>
             <button
               type="button"
+              onClick={() => setHelpOpen((v) => !v)}
+              title="搜索语法与快捷键速查 (Ctrl+/)"
+              aria-label="搜索语法与快捷键速查"
+              className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
+              style={{
+                color: helpOpen ? "var(--accent)" : "var(--text-muted)",
+              }}
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPreview((v) => !v)}
+              title="展开 / 折叠右侧预览 (Alt+P)"
+              aria-label="展开或折叠右侧预览"
+              className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
+              style={{
+                color: showPreview ? "var(--text-muted)" : "var(--accent)",
+              }}
+            >
+              <PanelRight className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => {
+                setHelpOpen(false);
                 setSettingsOpen((open) => {
                   const next = !open;
                   if (next) void refreshSettings();
                   return next;
                 });
               }}
-              title="索引目录与偏好设置"
+              title="索引目录与偏好设置 (Ctrl+,)"
               aria-label="索引目录与偏好设置"
               className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
               style={{
@@ -602,7 +757,8 @@ export default function App() {
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder="搜索文件、拼音首字母、驼峰缩写、仓库或 AI 对话，例如 xtjg、ai:redis"
+            onPaste={handleInputPaste}
+            placeholder="搜索文件、拼音、驼峰或语法（如 ext:rs;ts、!node_modules、dm:today，按 Ctrl+/ 看速查）"
             aria-label="搜索本地文件、仓库或 AI 会话"
             className="search-input w-full bg-transparent text-[18px] tracking-[-0.01em] focus:outline-none"
             style={{ color: "var(--text-primary)" }}
@@ -664,12 +820,16 @@ export default function App() {
               );
             })}
           </div>
-          <span
-            className="pb-2.5 text-[13px]"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {results.length} 项结果
-          </span>
+          <div className="pb-2.5 flex items-center gap-3 text-[13px]">
+            {queryWarning && (
+              <span className="text-amber-600 dark:text-amber-400">
+                {queryWarning}
+              </span>
+            )}
+            <span style={{ color: "var(--text-muted)" }}>
+              {results.length} 项结果
+            </span>
+          </div>
         </div>
           </>
         )}
@@ -693,10 +853,12 @@ export default function App() {
         <main className="flex-1 min-h-0 flex">
         {/* Left Results Rail */}
         <section
-          className="w-[43%] flex flex-col min-h-0"
+          className={`${showPreview ? "w-[43%]" : "w-full"} flex flex-col min-h-0`}
           style={{
             backgroundColor: "var(--bg-shell)",
-            borderRight: "1px solid var(--border-hairline)",
+            borderRight: showPreview
+              ? "1px solid var(--border-hairline)"
+              : undefined,
           }}
         >
           {results.length === 0 ? (
@@ -750,14 +912,25 @@ export default function App() {
                       <KindIcon kind={item.kind} selected={selected} />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div
-                        className="truncate text-[14px] leading-5"
-                        style={{
-                          color: "var(--text-primary)",
-                          fontWeight: selected ? 600 : 500,
-                        }}
-                      >
-                        {renderMatchedText(item.name, query)}
+                      <div className="flex items-center justify-between gap-2">
+                        <div
+                          className="truncate text-[14px] leading-5"
+                          style={{
+                            color: "var(--text-primary)",
+                            fontWeight: selected ? 600 : 500,
+                          }}
+                        >
+                          {renderMatchedText(item.name, query)}
+                        </div>
+                        {idx < 9 && (
+                          <span
+                            className="shrink-0 font-code text-[13px]"
+                            style={{ color: "var(--text-muted)", opacity: 0.65 }}
+                            title={`按 Alt+${idx + 1} 直接打开`}
+                          >
+                            {idx + 1}
+                          </span>
+                        )}
                       </div>
                       <div
                         className="mt-0.5 flex items-center gap-1.5 text-[13px] leading-5"
@@ -780,6 +953,7 @@ export default function App() {
         </section>
 
         {/* Right Instant Preview Stage */}
+        {showPreview && (
         <section
           className="w-[57%] flex flex-col min-h-0"
           style={{ backgroundColor: "var(--bg-surface)" }}
@@ -1041,6 +1215,7 @@ export default function App() {
             </div>
           )}
         </section>
+        )}
         </main>
       )}
 
@@ -1054,7 +1229,7 @@ export default function App() {
         }}
       >
         <div className="truncate">
-          ↑↓ 切换结果 · Tab 移至动作栏 · Esc 清空或隐藏
+          ↑↓ 选择 · Alt+1~9 直达 · Ctrl+/ 语法速查 · Alt+P 预览 · Esc 隐藏
         </div>
         <div className="shrink-0 pl-4">
           {toast ? (
@@ -1074,6 +1249,22 @@ export default function App() {
           ) : null}
         </div>
       </footer>
+
+      {helpOpen && (
+        <SyntaxHelpModal
+          onTryExample={(example) => {
+            setHelpOpen(false);
+            setSettingsOpen(false);
+            setQuery(example);
+            setSelectedIndex(0);
+            window.setTimeout(() => inputRef.current?.focus(), 0);
+          }}
+          onClose={() => {
+            setHelpOpen(false);
+            window.setTimeout(() => inputRef.current?.focus(), 0);
+          }}
+        />
+      )}
     </div>
   );
 }
