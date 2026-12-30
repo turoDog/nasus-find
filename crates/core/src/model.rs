@@ -1,0 +1,95 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    File,
+    Directory,
+    Project,
+    AiSession,
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexedEntry {
+    pub id: String,
+    pub name: String,
+    pub name_lower: String,
+    pub pinyin_full: String,
+    pub pinyin_initials: String,
+    pub camel_initials: String,
+    pub path: String,
+    pub path_lower: String,
+    pub parent_dir: String,
+    pub ext: Option<String>,
+    pub kind: ItemKind,
+    pub size_bytes: u64,
+    pub modified_secs: u64,
+    pub noise_penalty: i32,
+    pub subtitle: Option<String>,
+    pub search_text_lower: String,
+    pub workspace_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub parent_dir: String,
+    pub ext: Option<String>,
+    pub kind: ItemKind,
+    pub size_bytes: u64,
+    pub modified_secs: u64,
+    pub score: i32,
+    pub match_reason: String,
+    pub subtitle: Option<String>,
+    pub workspace_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    pub items: Vec<SearchResult>,
+    pub total_indexed: usize,
+    pub elapsed_us: u64,
+    pub active_filter: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMessage {
+    pub role: String,
+    pub content: String,
+    pub timestamp: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewPayload {
+    pub path: String,
+    pub kind: ItemKind,
+    pub content: Option<String>,
+    pub language: Option<String>,
+    pub truncated: bool,
+    pub binary: bool,
+    pub size_bytes: u64,
+    pub modified_secs: u64,
+    pub error: Option<String>,
+    pub messages: Option<Vec<AiMessage>>,
+    pub tool_source: Option<String>,
+    pub workspace_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStats {
+    pub total_entries: usize,
+    pub file_count: usize,
+    pub directory_count: usize,
+    pub project_count: usize,
+    pub session_count: usize,
+    pub roots: Vec<String>,
+    pub indexing: bool,
+    pub last_indexed_ms: u64,
+}

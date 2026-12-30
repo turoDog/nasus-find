@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --font-sans:
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    "PingFang SC",
+    "Microsoft YaHei UI",
+    system-ui,
+    sans-serif;
+  --font-mono:
+    "Cascadia Code",
+    "JetBrains Mono",
+    Consolas,
+    monospace;
+
+  --bg-shell: #f4f7fb;
+  --bg-surface: #ffffff;
+  --bg-subtle: #edf2f8;
+  --bg-hover: rgba(15, 23, 42, 0.04);
+  --border-hairline: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.16);
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #52627a;
+
+  --accent: #0066ff;
+  --accent-hover: #0052cc;
+  --accent-soft: rgba(0, 102, 255, 0.08);
+  --accent-line: rgba(0, 102, 255, 0.24);
+  --accent-ink: #ffffff;
+
+  --syn-comment: #64748b;
+  --syn-keyword: #0055d4;
+  --syn-string: #0f766e;
+  --syn-number: #b45309;
+  --syn-type: #4338ca;
+
+  --grid-dot: rgba(15, 23, 42, 0.07);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-shell: #0b0f17;
+  --bg-surface: #101622;
+  --bg-subtle: #161f2e;
+  --bg-hover: rgba(226, 232, 240, 0.05);
+  --border-hairline: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.24);
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #8fa1b9;
+
+  --accent: #38bdf8;
+  --accent-hover: #7dd3fc;
+  --accent-soft: rgba(56, 189, 248, 0.12);
+  --accent-line: rgba(56, 189, 248, 0.34);
+  --accent-ink: #081220;
+
+  --syn-comment: #7b8fa8;
+  --syn-keyword: #7dd3fc;
+  --syn-string: #5eead4;
+  --syn-number: #fbbf24;
+  --syn-type: #a5b4fc;
+
+  --grid-dot: rgba(148, 163, 184, 0.1);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-shell);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.font-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.bg-precision-grid {
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.search-input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.search-input:focus-visible {
+  outline: none;
+  box-shadow: inset 0 -1.5px 0 var(--accent);
+}
+
+button:focus-visible,
+[role="tab"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ui-transition {
+  transition-property: background-color, border-color, color, opacity, transform;
+  transition-duration: 160ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes scan-progress {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.scan-bar {
+  animation: scan-progress 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-transition {
+    transition-duration: 0ms;
+  }
+  .scan-bar {
+    animation: none;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}

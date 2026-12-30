@@ -1,0 +1,26 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Secrets & Local Env
+.env
+.env.*
+!.env.example
+
+# AI Working Artifacts & Local Config
+.tmp/
+.claude/settings.local.json
+
+# Rust & Tauri
+target/
+src-tauri/target/
+src-tauri/gen/
+**/*.rs.bk
+
+# Frontend / Node
+node_modules/
+dist/
+*.log

@@ -1,0 +1,481 @@
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde_json::Value;
+
+use crate::matcher::build_ai_session_entry;
+use crate::model::{AiMessage, IndexedEntry, ItemKind, PreviewPayload};
+
+const MAX_SCAN_FILE_BYTES: u64 = 512 * 1024;
+const MAX_PREVIEW_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_EXCERPT_CHARS: usize = 2000;
+const MAX_TITLE_CHARS: usize = 72;
+const MAX_PREVIEW_MESSAGES: usize = 60;
+const MAX_MESSAGE_CHARS: usize = 4000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTool {
+    Antigravity,
+    Codex,
+    ClaudeCode,
+}
+
+impl SessionTool {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Antigravity => "Antigravity",
+            Self::Codex => "Codex",
+            Self::ClaudeCode => "Claude Code",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ParsedSession {
+    title: Option<String>,
+    workspace_dir: Option<String>,
+    messages: Vec<AiMessage>,
+    truncated: bool,
+}
+
+fn modified_unix_secs(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn clean_text(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if let Some(start) = s.find("<USER_REQUEST>") {
+        let after = &s[start + "<USER_REQUEST>".len()..];
+        if let Some(end) = after.find("</USER_REQUEST>") {
+            s = after[..end].trim().to_string();
+        }
+    }
+    s
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in text.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn derive_title(messages: &[AiMessage], fallback_path: &Path) -> String {
+    for msg in messages {
+        if msg.role == "user" {
+            for line in msg.content.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && !trimmed.starts_with("<") {
+                    return truncate_chars(trimmed, MAX_TITLE_CHARS);
+                }
+            }
+        }
+    }
+    fallback_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "AI 会话".to_string())
+}
+
+fn extract_content_value(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let cleaned = clean_text(s);
+        return if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        };
+    }
+    if let Some(arr) = val.as_array() {
+        let mut chunks = Vec::new();
+        for item in arr {
+            if let Some(text) = item
+                .get("text")
+                .or_else(|| item.get("input_text"))
+                .or_else(|| item.get("output_text"))
+                .and_then(|v| v.as_str())
+            {
+                let cleaned = clean_text(text);
+                if !cleaned.is_empty() {
+                    chunks.push(cleaned);
+                }
+            }
+        }
+        if !chunks.is_empty() {
+            return Some(chunks.join("\n"));
+        }
+    }
+    None
+}
+
+fn parse_jsonl_line(tool: SessionTool, val: &Value, parsed: &mut ParsedSession) {
+    match tool {
+        SessionTool::Antigravity => {
+            let step_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let ts = val
+                .get("created_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            match step_type {
+                "USER_INPUT" => {
+                    if let Some(content) = val.get("content").and_then(extract_content_value) {
+                        parsed.messages.push(AiMessage {
+                            role: "user".to_string(),
+                            content,
+                            timestamp: ts,
+                        });
+                    }
+                }
+                "PLANNER_RESPONSE" => {
+                    if let Some(content) = val.get("content").and_then(extract_content_value) {
+                        parsed.messages.push(AiMessage {
+                            role: "assistant".to_string(),
+                            content,
+                            timestamp: ts,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        SessionTool::Codex => {
+            let rec_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let ts = val
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let payload = val.get("payload");
+
+            match rec_type {
+                "session_meta" => {
+                    if parsed.workspace_dir.is_none() {
+                        parsed.workspace_dir = payload
+                            .and_then(|p| p.get("cwd"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                    }
+                }
+                "response_item" => {
+                    if let Some(p) = payload {
+                        let role = p.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                        if role == "user" || role == "assistant" {
+                            if let Some(content) = p.get("content").and_then(extract_content_value)
+                            {
+                                parsed.messages.push(AiMessage {
+                                    role: role.to_string(),
+                                    content,
+                                    timestamp: ts,
+                                });
+                            }
+                        }
+                    }
+                }
+                "event_msg" => {
+                    if let Some(p) = payload {
+                        let ev_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        let role = match ev_type {
+                            "user_message" => Some("user"),
+                            "agent_message" => Some("assistant"),
+                            _ => None,
+                        };
+                        if let Some(role) = role {
+                            if let Some(content) = p.get("message").and_then(extract_content_value)
+                            {
+                                parsed.messages.push(AiMessage {
+                                    role: role.to_string(),
+                                    content,
+                                    timestamp: ts,
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        SessionTool::ClaudeCode => {
+            let rec_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if parsed.workspace_dir.is_none() {
+                parsed.workspace_dir = val
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+            }
+            if rec_type == "user" || rec_type == "assistant" {
+                let ts = val
+                    .get("timestamp")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let content_val = val
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .or_else(|| val.get("content"));
+                if let Some(content) = content_val.and_then(extract_content_value) {
+                    parsed.messages.push(AiMessage {
+                        role: rec_type.to_string(),
+                        content,
+                        timestamp: ts,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn parse_session_file(path: &Path, tool: SessionTool, max_bytes: u64) -> Option<ParsedSession> {
+    let file = File::open(path).ok()?;
+    let file_len = file.metadata().ok().map(|m| m.len()).unwrap_or(0);
+    let mut parsed = ParsedSession {
+        truncated: file_len > max_bytes,
+        ..Default::default()
+    };
+
+    let reader = BufReader::new(file.take(max_bytes));
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.starts_with('{') {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            parse_jsonl_line(tool, &val, &mut parsed);
+        }
+    }
+
+    if parsed.messages.is_empty() {
+        return None;
+    }
+
+    parsed.title = Some(derive_title(&parsed.messages, path));
+    Some(parsed)
+}
+
+pub fn detect_session_tool(path: &Path) -> Option<SessionTool> {
+    let norm = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    if norm.contains("/.gemini/") && norm.ends_with("transcript.jsonl") {
+        return Some(SessionTool::Antigravity);
+    }
+    if norm.contains("/.codex/") && norm.ends_with(".jsonl") {
+        return Some(SessionTool::Codex);
+    }
+    if norm.contains("/.claude/") && norm.ends_with(".jsonl") {
+        return Some(SessionTool::ClaudeCode);
+    }
+    None
+}
+
+fn collect_jsonl_recursive(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > max_depth || !dir.exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            collect_jsonl_recursive(&p, depth + 1, max_depth, out);
+        } else if p
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("jsonl"))
+            .unwrap_or(false)
+        {
+            out.push(p);
+        }
+    }
+}
+
+pub fn scan_ai_sessions_in_home(home: &Path, max_sessions: usize) -> Vec<IndexedEntry> {
+    let mut candidates: Vec<(PathBuf, SessionTool, u64, u64)> = Vec::new();
+
+    // 1. Antigravity / Gemini CLI transcripts (strictly read-only)
+    for rel in [
+        [".gemini", "antigravity-cli", "brain"],
+        [".gemini", "antigravity", "brain"],
+    ] {
+        let brain_dir = rel.iter().fold(home.to_path_buf(), |acc, seg| acc.join(seg));
+        if let Ok(entries) = std::fs::read_dir(&brain_dir) {
+            for ent in entries.flatten() {
+                if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                let tr = ent
+                    .path()
+                    .join(".system_generated")
+                    .join("logs")
+                    .join("transcript.jsonl");
+                if let Ok(meta) = std::fs::metadata(&tr) {
+                    candidates.push((
+                        tr,
+                        SessionTool::Antigravity,
+                        meta.len(),
+                        modified_unix_secs(&meta),
+                    ));
+                }
+            }
+        }
+    }
+
+    // 2. Codex CLI sessions (strictly read-only)
+    for sub in ["sessions", "archived_sessions"] {
+        let dir = home.join(".codex").join(sub);
+        let mut files = Vec::new();
+        collect_jsonl_recursive(&dir, 0, 4, &mut files);
+        for f in files {
+            if let Ok(meta) = std::fs::metadata(&f) {
+                candidates.push((f, SessionTool::Codex, meta.len(), modified_unix_secs(&meta)));
+            }
+        }
+    }
+
+    // 3. Claude Code project sessions (strictly read-only)
+    let claude_projects = home.join(".claude").join("projects");
+    let mut claude_files = Vec::new();
+    collect_jsonl_recursive(&claude_projects, 0, 3, &mut claude_files);
+    for f in claude_files {
+        if let Ok(meta) = std::fs::metadata(&f) {
+            candidates.push((
+                f,
+                SessionTool::ClaudeCode,
+                meta.len(),
+                modified_unix_secs(&meta),
+            ));
+        }
+    }
+
+    // Newest sessions first so bounded caps always keep recent work
+    candidates.sort_unstable_by_key(|a| std::cmp::Reverse(a.3));
+
+    let mut entries = Vec::with_capacity(candidates.len().min(max_sessions));
+    for (path, tool, size_bytes, modified_secs) in candidates.into_iter().take(max_sessions) {
+        let Some(parsed) = parse_session_file(&path, tool, MAX_SCAN_FILE_BYTES) else {
+            continue;
+        };
+
+        let mut excerpt = String::new();
+        for msg in &parsed.messages {
+            if excerpt.chars().count() >= MAX_EXCERPT_CHARS {
+                break;
+            }
+            if !excerpt.is_empty() {
+                excerpt.push('\n');
+            }
+            excerpt.push_str(&truncate_chars(&msg.content, 300));
+        }
+        let excerpt = truncate_chars(&excerpt, MAX_EXCERPT_CHARS);
+
+        let title = parsed.title.unwrap_or_else(|| "AI 会话".to_string());
+        entries.push(build_ai_session_entry(
+            &path,
+            title,
+            tool.label().to_string(),
+            parsed.workspace_dir,
+            excerpt,
+            size_bytes,
+            modified_secs,
+        ));
+    }
+
+    entries
+}
+
+pub fn scan_default_ai_sessions(max_sessions: usize) -> Vec<IndexedEntry> {
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+    else {
+        return Vec::new();
+    };
+    scan_ai_sessions_in_home(&home, max_sessions)
+}
+
+pub fn read_session_preview(path: &Path) -> PreviewPayload {
+    let path_str = path.to_string_lossy().into_owned();
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(err) => {
+            return PreviewPayload {
+                path: path_str,
+                kind: ItemKind::AiSession,
+                content: None,
+                language: Some("ai_session".to_string()),
+                truncated: false,
+                binary: false,
+                size_bytes: 0,
+                modified_secs: 0,
+                error: Some(format!("无法读取会话文件：{err}")),
+                messages: None,
+                tool_source: None,
+                workspace_dir: None,
+            };
+        }
+    };
+
+    let size_bytes = meta.len();
+    let modified_secs = modified_unix_secs(&meta);
+    let tool = detect_session_tool(path).unwrap_or(SessionTool::Antigravity);
+
+    let Some(parsed) = parse_session_file(path, tool, MAX_PREVIEW_FILE_BYTES) else {
+        return PreviewPayload {
+            path: path_str,
+            kind: ItemKind::AiSession,
+            content: None,
+            language: Some("ai_session".to_string()),
+            truncated: false,
+            binary: false,
+            size_bytes,
+            modified_secs,
+            error: Some("该会话文件暂无可展示的对话记录".to_string()),
+            messages: None,
+            tool_source: Some(tool.label().to_string()),
+            workspace_dir: None,
+        };
+    };
+
+    let total_msgs = parsed.messages.len();
+    let skip = total_msgs.saturating_sub(MAX_PREVIEW_MESSAGES);
+    let messages: Vec<AiMessage> = parsed
+        .messages
+        .into_iter()
+        .skip(skip)
+        .map(|m| AiMessage {
+            role: m.role,
+            content: truncate_chars(&m.content, MAX_MESSAGE_CHARS),
+            timestamp: m.timestamp,
+        })
+        .collect();
+
+    let plain_summary = messages
+        .iter()
+        .map(|m| {
+            let role_tag = if m.role == "user" { "用户" } else { "助手" };
+            format!("[{role_tag}]\n{}", m.content)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    PreviewPayload {
+        path: path_str,
+        kind: ItemKind::AiSession,
+        content: Some(plain_summary),
+        language: Some("ai_session".to_string()),
+        truncated: parsed.truncated || skip > 0,
+        binary: false,
+        size_bytes,
+        modified_secs,
+        error: None,
+        messages: Some(messages),
+        tool_source: Some(tool.label().to_string()),
+        workspace_dir: parsed.workspace_dir,
+    }
+}

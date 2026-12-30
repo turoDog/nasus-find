@@ -1,0 +1,15 @@
+[package]
+name = "nasus-find-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+ignore = "0.4"
+pinyin = "0.11"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
