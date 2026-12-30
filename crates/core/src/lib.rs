@@ -1,28 +1,41 @@
 pub mod ai_sessions;
+pub mod compact;
 pub mod engine;
 pub mod fs_scanner;
 pub mod matcher;
 pub mod model;
 pub mod preview;
+pub mod protocol;
 pub mod storage;
 
 pub use ai_sessions::{
     detect_session_tool, read_session_preview, scan_ai_sessions_in_home, scan_default_ai_sessions,
     SessionTool,
 };
+pub use compact::{
+    CompactNode, FileIndex, IndexMemoryStats, NodeInsertMeta, NtfsSnapshotIngestor, NO_PARENT,
+};
 pub use engine::{SearchEngine, DEFAULT_RESULT_LIMIT, MAX_RESULT_LIMIT};
-pub use fs_scanner::{default_scan_roots, entry_from_path, scan_roots};
+pub use fs_scanner::{default_scan_roots, entry_from_path, scan_roots, scan_roots_compact};
 pub use matcher::{
     build_ai_session_entry, build_entry, clean_pasted_query, extract_camel_initials,
-    extract_pinyin, wildcard_match, ParsedQuery,
+    extract_pinyin, wildcard_match, CategoryKind, ParsedQuery,
 };
 pub use model::{
-    AiMessage, EngineStats, IndexedEntry, ItemKind, PreviewPayload, SearchResponse, SearchResult,
+    AiMessage, DirPreviewEntry, EngineStats, IndexedEntry, ItemKind, PreviewPayload,
+    SearchResponse, SearchResult,
 };
-pub use preview::{read_preview, DEFAULT_PREVIEW_BYTES};
+pub use preview::{
+    detect_image_mime, encode_base64, read_preview, DEFAULT_PREVIEW_BYTES, MAX_IMAGE_PREVIEW_BYTES,
+};
+pub use protocol::{
+    mask_frn, read_frame, write_frame, NtfsRecord, PipeMessage, ServiceStatus, UsnDeltaKind,
+    UsnDeltaRecord, VolumeInfo, FRN_MASK, NTFS_FLAG_DIR, NTFS_FLAG_HIDDEN, NTFS_FLAG_SYSTEM,
+    PIPE_NAME, PROTOCOL_VERSION, SNAPSHOT_BATCH_SIZE,
+};
 pub use storage::{
     dedup_root_strings, default_config_dir, load_config, load_frecency, normalize_root_key,
-    save_config, save_frecency, AppConfig, FrecencyStore,
+    save_config, save_frecency, AppConfig, FrecencyStore, IndexMode, PreferredIde,
 };
 
 #[cfg(test)]
@@ -155,6 +168,31 @@ mod tests {
 
         let missing_preview = read_preview(&repo_dir.join("missing.txt"), 1024);
         assert!(missing_preview.error.is_some());
+
+        // Directory preview returns sorted structured dir_entries (dirs before files)
+        let dir_preview = read_preview(&repo_dir, 1024);
+        assert_eq!(dir_preview.kind, ItemKind::Project);
+        let dir_entries = dir_preview.dir_entries.unwrap();
+        assert!(dir_entries.iter().any(|e| e.name == "README.md" && !e.is_dir));
+        assert!(dir_entries.iter().any(|e| e.name == "node_modules" && e.is_dir));
+        assert!(dir_entries[0].is_dir, "directories must sort before files");
+
+        // Image preview returns inline base64 data URL safely
+        let svg_path = repo_dir.join("logo.svg");
+        fs::write(&svg_path, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        let img_preview = read_preview(&svg_path, 1024);
+        assert_eq!(img_preview.language.as_deref(), Some("image"));
+        assert!(!img_preview.binary);
+        assert!(img_preview
+            .image_data_url
+            .as_deref()
+            .unwrap()
+            .starts_with("data:image/svg+xml;base64,"));
+
+        // RFC 4648 base64 sanity check
+        assert_eq!(encode_base64(b"nasus"), "bmFzdXM=");
+        assert_eq!(encode_base64(b"a"), "YQ==");
+        assert_eq!(encode_base64(b"ab"), "YWI=");
     }
 
     #[test]
@@ -263,11 +301,35 @@ mod tests {
                 r"D:\notes".to_string(),
             ],
             enable_ai_sessions: false,
+            index_mode: IndexMode::FullDisk,
+            full_disk_volumes: vec!["D:".to_string()],
+            shortcut: "Ctrl+Alt+Space".to_string(),
+            preferred_ide: PreferredIde::Vscode,
+            hide_on_blur: false,
+            launch_at_startup: true,
         };
         save_config(&cfg_dir, &cfg).unwrap();
         let loaded_cfg = load_config(&cfg_dir);
         assert_eq!(loaded_cfg.scan_roots, vec![r"D:\workspace", r"D:\notes"]);
         assert!(!loaded_cfg.enable_ai_sessions);
+        assert_eq!(loaded_cfg.index_mode, IndexMode::FullDisk);
+        assert_eq!(loaded_cfg.full_disk_volumes, vec!["D:"]);
+        assert_eq!(loaded_cfg.shortcut, "Ctrl+Alt+Space");
+        assert_eq!(loaded_cfg.preferred_ide, PreferredIde::Vscode);
+        assert!(!loaded_cfg.hide_on_blur);
+        assert!(loaded_cfg.launch_at_startup);
+
+        // Legacy config.json without new desktop fields deserializes with safe defaults
+        fs::write(
+            cfg_dir.join("config.json"),
+            r#"{"scanRoots":["D:\\legacy"],"enableAiSessions":true}"#,
+        )
+        .unwrap();
+        let legacy = load_config(&cfg_dir);
+        assert_eq!(legacy.shortcut, "Alt+Space");
+        assert_eq!(legacy.preferred_ide, PreferredIde::Auto);
+        assert!(legacy.hide_on_blur);
+        assert!(!legacy.launch_at_startup);
 
         // Corrupted JSON falls back cleanly without panicking
         fs::write(cfg_dir.join("config.json"), "{broken json").unwrap();
@@ -399,5 +461,394 @@ mod tests {
             clean_pasted_query(r#""D:\projects\api\UserService.java":42:10"#),
             r"D:\projects\api\UserService.java"
         );
+    }
+
+    #[test]
+    fn compact_index_handles_edge_paths_tombstones_compaction_and_workspace_boost() {
+        assert_eq!(std::mem::size_of::<CompactNode>(), 32);
+
+        let mut engine = SearchEngine::new();
+        let entries = vec![
+            build_entry(
+                &PathBuf::from(r"D:\boot.ini"),
+                ItemKind::File,
+                256,
+                1000,
+                None,
+            )
+            .unwrap(),
+            build_entry(
+                &PathBuf::from(r"C:\Windows\System32\config.json"),
+                ItemKind::File,
+                1024,
+                2000,
+                None,
+            )
+            .unwrap(),
+            build_entry(
+                &PathBuf::from(r"D:\projects\app\config.json"),
+                ItemKind::File,
+                1024,
+                2000,
+                None,
+            )
+            .unwrap(),
+            build_entry(
+                &PathBuf::from(r"D:\projects\app\temp\delete_me.txt"),
+                ItemKind::File,
+                128,
+                1500,
+                None,
+            )
+            .unwrap(),
+            build_entry(
+                &PathBuf::from(r"\\fileserver\shared\docs\方案设计.md"),
+                ItemKind::File,
+                512,
+                1800,
+                None,
+            )
+            .unwrap(),
+        ];
+        engine.replace_entries(entries, vec![r"D:\projects\app".to_string()], 3);
+        engine.set_full_disk_mode(true);
+
+        // Drive-root file parent_dir preserves trailing backslash
+        let boot = engine.search("boot.ini", 5);
+        assert_eq!(boot.items.len(), 1);
+        assert_eq!(boot.items[0].path, r"D:\boot.ini");
+        assert_eq!(boot.items[0].parent_dir, r"D:\");
+
+        // UNC path + Chinese pinyin works seamlessly
+        let unc = engine.search("fasj", 5);
+        assert_eq!(unc.items.len(), 1);
+        assert_eq!(unc.items[0].path, r"\\fileserver\shared\docs\方案设计.md");
+
+        // Workspace boost in full-disk mode puts workspace file above system file
+        let cfg = engine.search("config.json", 5);
+        assert_eq!(cfg.items.len(), 2);
+        assert_eq!(cfg.items[0].path, r"D:\projects\app\config.json");
+        assert!(cfg.items[0].score > cfg.items[1].score);
+
+        // Record frecency (4 hits = +180 > +140 workspace bonus), delete a directory subtree,
+        // compact, and verify frecency & live stats survive
+        for _ in 0..4 {
+            engine.record_open(r"D:\boot.ini");
+        }
+        engine.remove_path(&PathBuf::from(r"D:\projects\app\temp"));
+        assert!(engine.search("delete_me.txt", 5).items.is_empty());
+        assert_eq!(engine.stats().file_count, 4);
+
+        engine.compact_files();
+        let mem = engine.memory_usage();
+        assert_eq!(mem.tombstone_nodes, 0);
+        assert_eq!(mem.live_file_nodes, 4);
+
+        // Frecency still ranks boot.ini on top for empty query after compaction
+        let top = engine.search("", 5);
+        assert_eq!(top.items[0].name, "boot.ini");
+        assert_eq!(top.items[0].match_reason, "高频访问");
+
+        // scan_roots_compact matches scan_roots on a real temp directory
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("compact-repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join("main.rs"), "fn main() {}").unwrap();
+        let compact_idx = scan_roots_compact(&[tmp.path().to_path_buf()], 1000);
+        assert_eq!(compact_idx.project_count(), 1);
+        assert_eq!(compact_idx.file_count(), 1);
+    }
+
+    #[test]
+    fn replays_ntfs_binary_protocol_out_of_order_snapshot_and_usn_deltas() {
+        use std::io::Cursor;
+
+        // 1. Encode full protocol session over an in-memory binary stream (zero admin needed).
+        let vol = VolumeInfo {
+            volume_id: 1,
+            drive_letter: 'D',
+            root_frn: 5,
+            journal_id: 99_001,
+            next_usn: 4_000,
+            entry_count: 6,
+        };
+        // Deliberately send files & deeper dirs BEFORE their parent dir (mimics real MFT order!)
+        let batch = vec![
+            NtfsRecord {
+                volume_id: 1,
+                frn: 500,
+                parent_frn: 200,
+                size_bytes: 2048,
+                modified_secs: 1_798_630_000,
+                flags: 0,
+                name: "系统索引.rs".to_string(),
+            },
+            NtfsRecord {
+                volume_id: 1,
+                frn: 300,
+                parent_frn: 200,
+                size_bytes: 0,
+                modified_secs: 1_798_630_000,
+                flags: NTFS_FLAG_DIR,
+                name: ".git".to_string(),
+            },
+            // Root NTFS metafile should be ignored
+            NtfsRecord {
+                volume_id: 1,
+                frn: 10,
+                parent_frn: 5,
+                size_bytes: 0,
+                modified_secs: 1_798_630_000,
+                flags: NTFS_FLAG_SYSTEM,
+                name: "$MFT".to_string(),
+            },
+            // Orphaned FRN whose parent doesn't exist should be skipped cleanly
+            NtfsRecord {
+                volume_id: 1,
+                frn: 999,
+                parent_frn: 8888,
+                size_bytes: 100,
+                modified_secs: 1_798_630_000,
+                flags: 0,
+                name: "orphan.tmp".to_string(),
+            },
+            NtfsRecord {
+                volume_id: 1,
+                frn: 200,
+                parent_frn: 100,
+                size_bytes: 0,
+                modified_secs: 1_798_630_000,
+                flags: NTFS_FLAG_DIR,
+                name: "nasus-find".to_string(),
+            },
+            NtfsRecord {
+                volume_id: 1,
+                frn: 100,
+                parent_frn: 5,
+                size_bytes: 0,
+                modified_secs: 1_798_630_000,
+                flags: NTFS_FLAG_DIR,
+                name: "projects".to_string(),
+            },
+        ];
+
+        let deltas = vec![
+            // Create new file via USN
+            UsnDeltaRecord {
+                kind: UsnDeltaKind::Upsert,
+                record: NtfsRecord {
+                    volume_id: 1,
+                    frn: 600,
+                    parent_frn: 200,
+                    size_bytes: 4096,
+                    modified_secs: 1_798_632_000,
+                    flags: 0,
+                    name: "NewFeature.ts".to_string(),
+                },
+            },
+            // Rename existing file `系统索引.rs` -> `紧凑索引.rs`
+            UsnDeltaRecord {
+                kind: UsnDeltaKind::Upsert,
+                record: NtfsRecord {
+                    volume_id: 1,
+                    frn: 500,
+                    parent_frn: 200,
+                    size_bytes: 2048,
+                    modified_secs: 1_798_632_100,
+                    flags: 0,
+                    name: "紧凑索引.rs".to_string(),
+                },
+            },
+            // Delete `NewFeature.ts`
+            UsnDeltaRecord {
+                kind: UsnDeltaKind::Delete,
+                record: NtfsRecord {
+                    volume_id: 1,
+                    frn: 600,
+                    parent_frn: 200,
+                    size_bytes: 0,
+                    modified_secs: 0,
+                    flags: 0,
+                    name: String::new(),
+                },
+            },
+        ];
+
+        let frames = vec![
+            PipeMessage::SnapshotBegin(vol),
+            PipeMessage::SnapshotBatch(batch),
+            PipeMessage::SnapshotEnd {
+                volume_id: 1,
+                next_usn: 4_000,
+                total_records: 6,
+            },
+            PipeMessage::UsnDeltaBatch(deltas),
+        ];
+
+        let mut wire = Vec::new();
+        for f in &frames {
+            write_frame(&mut wire, f).unwrap();
+        }
+
+        // 2. Decode binary stream and ingest into SearchEngine.
+        let mut cursor = Cursor::new(&wire);
+        let mut ingestor = NtfsSnapshotIngestor::new();
+        let mut received_deltas = Vec::new();
+        for _ in 0..frames.len() {
+            match read_frame(&mut cursor).unwrap() {
+                PipeMessage::SnapshotBegin(v) => ingestor.begin_volume(v),
+                PipeMessage::SnapshotBatch(b) => ingestor.push_batch(b),
+                PipeMessage::SnapshotEnd { .. } => {}
+                PipeMessage::UsnDeltaBatch(d) => received_deltas = d,
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+
+        let file_index = ingestor.build_index();
+        let mut engine = SearchEngine::new();
+        engine.set_full_disk_mode(true);
+        engine.set_ntfs_connected(true);
+        engine.replace_compact_index(file_index, vec![], vec![r"D:\projects".to_string()], 5);
+
+        // Verify .git promoted `nasus-find` to Project, `$MFT` & `orphan.tmp` skipped
+        let proj = engine.search("p:nasus-find", 5);
+        assert_eq!(proj.items.len(), 1);
+        assert_eq!(proj.items[0].kind, ItemKind::Project);
+        assert_eq!(proj.items[0].path, r"D:\projects\nasus-find");
+        assert!(engine.search("$MFT", 5).items.is_empty());
+        assert!(engine.search("orphan.tmp", 5).items.is_empty());
+
+        // Verify initial Chinese file searchable by pinyin
+        let before = engine.search("xtsy", 5);
+        assert_eq!(before.items.len(), 1);
+        assert_eq!(before.items[0].path, r"D:\projects\nasus-find\系统索引.rs");
+
+        // 3. Apply live USN deltas (create + rename + delete)
+        let applied = engine.apply_usn_deltas(&received_deltas);
+        assert_eq!(applied, 3);
+        assert!(engine.search("xtsy", 5).items.is_empty());
+        assert!(engine.search("NewFeature.ts", 5).items.is_empty());
+        let renamed = engine.search("jcsy", 5);
+        assert_eq!(renamed.items.len(), 1);
+        assert_eq!(renamed.items[0].path, r"D:\projects\nasus-find\紧凑索引.rs");
+        assert_eq!(engine.stats().index_mode, "full_disk");
+        assert!(engine.stats().ntfs_connected);
+
+        // 4. Reject corrupted protocol magic cleanly without panicking
+        let mut bad = Cursor::new(b"BAD_MAGIC_HEADER");
+        assert!(read_frame(&mut bad).is_err());
+    }
+
+    #[test]
+    #[ignore = "1M-entry memory and latency benchmark; run with --release -- --ignored --nocapture"]
+    fn bench_one_million_compact_entries_memory_and_latency() {
+        use std::time::Instant;
+
+        const TOTAL_FILES: usize = 1_000_000;
+        const DIR_COUNT: usize = 20_000;
+        const NOW: u64 = 1_798_632_000;
+
+        let build_started = Instant::now();
+        let mut files = FileIndex::with_capacity(TOTAL_FILES + DIR_COUNT + 64, TOTAL_FILES * 22);
+
+        let c_root = files.ensure_dir_segments(&["C:".to_string(), "Windows".to_string(), "WinSxS".to_string()], 0, false);
+        let d_proj = files.ensure_dir_segments(&["D:".to_string(), "projects".to_string()], 1, true);
+
+        let mut dirs = Vec::with_capacity(DIR_COUNT);
+        for d in 0..DIR_COUNT {
+            let (parent, ws, name) = if d < 2_000 {
+                (d_proj, true, format!("ws_{d}"))
+            } else if d % 25 == 0 {
+                (d_proj, true, format!("mod_{d}"))
+            } else {
+                (c_root, false, format!("pkg_{d:05}"))
+            };
+            let id = files.insert_child_bulk(
+                parent,
+                &name,
+                NodeInsertMeta {
+                    kind: ItemKind::Directory,
+                    size_bytes: 0,
+                    modified_secs: NOW - 86_400,
+                    volume_id: if ws { 1 } else { 0 },
+                    is_workspace: ws,
+                },
+            );
+            dirs.push((id, ws));
+        }
+
+        let exts = ["rs", "ts", "tsx", "java", "json", "md", "dll", "png", "toml", "log"];
+        for i in 0..TOTAL_FILES {
+            let (dir_id, ws) = dirs[i % DIR_COUNT];
+            let ext = exts[i % exts.len()];
+            let name = if i == 42 {
+                "UserService.java".to_string()
+            } else if i == 777 {
+                "系统架构文档.md".to_string()
+            } else if i % 10 == 0 {
+                // ~10% realistic Chinese filenames
+                format!("文档说明_{i}.{ext}")
+            } else {
+                format!("module_file_{i}.{ext}")
+            };
+            let ts = if i % 50 == 0 { NOW - 600 } else { NOW - 10 * 86_400 };
+            let size = ((i as u64) % 4096) * 512;
+            files.insert_child_bulk(
+                dir_id,
+                &name,
+                NodeInsertMeta {
+                    kind: ItemKind::File,
+                    size_bytes: size,
+                    modified_secs: ts,
+                    volume_id: if ws { 1 } else { 0 },
+                    is_workspace: ws,
+                },
+            );
+        }
+
+        let build_ms = build_started.elapsed().as_millis();
+        let mut engine = SearchEngine::new();
+        engine.set_full_disk_mode(true);
+        engine.replace_compact_index(files, vec![], vec![r"D:\projects".to_string()], build_ms as u64);
+
+        let mem = engine.memory_usage();
+        let total_mb = mem.total_bytes as f64 / (1024.0 * 1024.0);
+        println!(
+            "[1M Benchmark] build={} ms | live_nodes={} | pinyin_entries={} | total={:.2} MB (nodes={:.2}, arena={:.2}, pinyin={:.2}, dirs={:.2}, ext={:.2})",
+            build_ms,
+            mem.live_file_nodes,
+            mem.pinyin_entries,
+            total_mb,
+            mem.nodes_bytes as f64 / (1024.0 * 1024.0),
+            mem.arena_bytes as f64 / (1024.0 * 1024.0),
+            mem.pinyin_bytes as f64 / (1024.0 * 1024.0),
+            mem.dir_lookup_bytes as f64 / (1024.0 * 1024.0),
+            mem.ext_bytes as f64 / (1024.0 * 1024.0),
+        );
+
+        assert!(
+            mem.total_bytes < 100 * 1024 * 1024,
+            "1M compact index exceeded 100 MB budget: {:.2} MB",
+            total_mb
+        );
+
+        for (label, q) in [
+            ("exact_ascii", "UserService.java"),
+            ("camel_case", "usj"),
+            ("pinyin_initials", "xtjg"),
+            ("composite_syntax", "ext:rs;java dm:today"),
+            ("path_prefix", r"D:\projects\ws_0\"),
+            ("empty_top40", ""),
+        ] {
+            let res = engine.search_at(q, 40, NOW);
+            println!(
+                "[1M Query] {:<18} -> {:>2} hits in {:>6.2} ms (top={})",
+                label,
+                res.items.len(),
+                res.elapsed_us as f64 / 1000.0,
+                res.items.first().map(|x| x.name.as_str()).unwrap_or("-")
+            );
+            assert!(!res.items.is_empty(), "query `{q}` returned empty");
+        }
     }
 }

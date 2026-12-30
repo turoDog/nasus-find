@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-MVP 1 全部功能已完工并完成首条 Git 初始提交，准备推进 MVP 1.5 紧凑内存索引与全盘 NTFS 引擎
+MVP 1.5 核心架构与桌面端 / 预览打磨（第 3、2、1 项设计完善）已全部完成并验收，待阶段提交与开源首发打包
 
 ## 进行中
 
@@ -12,8 +12,8 @@ MVP 1 全部功能已完工并完成首条 Git 初始提交，准备推进 MVP 1
 
 ## 待办
 
-- 发布准备：补充 MIT `LICENSE` 与 GitHub Release 安装包（`npm.cmd run tauri build`）
-- MVP 1.5：重构为 `parent_id` + String Arena 紧凑内存索引，并实现独立 NTFS MFT + USN Journal 轻量服务与 Named Pipe 增量同步
+- 开源发布打包：用 `npm.cmd run tauri build` 打出 NSIS / MSI 安装包并视需要发布 GitHub Release
+- NTFS 真机提权联调：按需在设置页点击「安装全盘服务」验证管理员权限下真实 NTFS 卷 MFT 扫描与 USN 实时同步
 - MVP 2：接入 `tantivy` 支持 AI 对话正文与指定知识目录全文检索
 
 ## 阻塞与待确认
@@ -22,6 +22,11 @@ MVP 1 全部功能已完工并完成首条 Git 初始提交，准备推进 MVP 1
 
 ## 最近完成
 
+- 2026-12-31 02:43：完成桌面端交互与行为细节完善（第 1 项），新增 `src-tauri/src/platform.rs` 实现 Win32 单实例锁与二次启动唤醒、真实 IDE 探测（Cursor / VS Code / IntelliJ IDEA，修复 `cmd /C` 误报与黑框闪烁）、`WindowEvent::Focused(false)` 失焦自动隐藏（含原生弹窗防误触守卫）、动态全局快捷键切换、开机自启（HKCU Run）及完整设置面板配置项
+- 2026-12-31 02:35：完成预览能力与界面质感打磨（第 2 项），升级 `crates/core/src/preview.rs` 支持 4 MB 内图片安全 base64 直出预览（含 SVG 沙箱渲染）与排序目录结构预览；前端新增 `MarkdownPreview.tsx`（渲染 / 源码切换）、`ImagePreview.tsx`、`DirectoryPreview.tsx`（单击钻取 / 双击打开）、可移除复合语法轻标签、`Alt + ↑ / ↓` 搜索历史回溯下拉与记忆式可拖拽左右分栏
+- 2026-12-31 00:56：完成开发构建缓存瘦身，`src-tauri/Cargo.toml` 移除无用 `staticlib` / `cdylib` 产物类型并关闭第三方依赖调试符号，`target\debug` 全量构建体积由 9.46 GB 永久降至 1.77 GB
+- 2026-12-31 00:12：完成 MVP 1.5 独立 NTFS MFT / USN 服务与二进制 Named Pipe 同步（Step 3B），新增 `crates/core/src/protocol.rs`、`crates/ntfs-service`（`FSCTL_ENUM_USN_DATA` 分批扫卷、`FSCTL_READ_USN_JOURNAL` 200 ms 去重合并、SDDL 安全 Named Pipe 与 SCM 托管）及 `src-tauri/src/ntfs_client.rs` 无感工作区降级与前端模式切换
+- 2026-12-30 23:54：完成 MVP 1.5 紧凑内存索引引擎重构（Step 3A），新增 `crates/core/src/compact.rs`（32 B `CompactNode`、无 `unsafe` `StringArena`、稀疏 `PinyinPool`、`ExtInterner`、4 B `char_masks` L2 预筛与多线程分片 Top-K 并发检索），102 万在线节点常驻 60.90 MB、典型查询全线压进 1.92--13.31 ms
 - 2026-12-30 22:02：完成 Windows 搜索语法引擎与全键盘快捷键升级，支持布尔 `AND / OR / NOT`、通配符、`regex:`、多后缀/`noext:`、`kind:`、`size:`、`dm:`、Windows 盘符路径限定（避开 `d:/f:/p:` 冲突）、智能粘贴清洗、`Ctrl + /` 可点击语法速查浮层、`Alt + 1~9` 直达与 `Alt + P` 预览折叠，且索引常驻内存零新增字段
 - 2026-12-30 20:19：完成自定义索引目录与高频排序（Frecency）本地持久化落地，新增 `crates/core/src/storage.rs`（`%APPDATA%\nasus-find\` 原子 JSON 落盘、路径规范化去重与损坏兜底）、`src-tauri` 动态重载目录监听与 Windows 原生目录选择器，以及版本 B 风格 `SettingsPanel.tsx` 设置面板
 - 2026-12-30 20:00：完成本地 AI 会话只读检索全链路落地，新增 `crates/core/src/ai_sessions.rs`（只读适配 Antigravity / Gemini、Codex、Claude Code）、打通标题拼音/正文关键词/工具名/关联目录检索与结构化对话流预览（含代码块语法着色与一键复制）
@@ -33,6 +38,8 @@ MVP 1 全部功能已完工并完成首条 Git 初始提交，准备推进 MVP 1
 
 ## 最近验证
 
+- 2026-12-31 02:43：第 3 / 2 / 1 项全量收尾验证，`cargo test -p nasus-find-core -p nasus-find-ntfs -j 1`（11/11 全绿，含图片/目录预览、配置兼容、NTFS 协议快照回放与原始 USN_RECORD_V2 解析）、`cargo clippy --workspace --all-targets -j 1 -- -D warnings`（全 3 crate 零警告）、`npm.cmd run build` 零错误、`cargo build -p nasus-find -p nasus-find-ntfs -j 1` 双端链接通过（`target\debug` 1.77 GB、D 盘可用 13.17 GB）、940×600 无头 Edge 6 场景实机渲染核验 0 报错，以及 `nasus-find.exe` 双开单实例冒烟通过（`p1Alive=True`、`p2SingleInstanceExited=True`、`MainWindowTitle=nasus-find`）；注：NTFS 服务 UAC 注册与 HKCU 开机自启写入未在本轮自动触发，待实机交互验证
+- 2026-12-30 23:54：102 万节点紧凑索引 `--release` 压测，`cargo test -p nasus-find-core --release -j 1 -- --include-ignored --nocapture`（10/10 全绿；建索 473 ms，总内存 60.90 MB，精确文件名 1.92 ms、拼音首字母 3.63 ms、空查询 6.98 ms、目录范围 10.02 ms、驼峰 10.62 ms、无词复合语法 13.31 ms）
 - 2026-12-30 22:02：搜索语法与快捷键全量验证，`cargo test --workspace`（8/8 核心单测通过，覆盖全部新增语法、非法正则降级、Windows 盘符与粘贴清洗）、`cargo clippy --workspace --all-targets -- -D warnings`（零警告）、`npm.cmd run build` 零错误、`shoot.mjs` 实机核对主界面与 `Ctrl + /` 速查浮层截图（0 报错 0 警告），并重编 `target\release\nasus-find.exe`（12.01 MB）通过 3 秒实机启动冒烟（`MainWindowTitle: nasus-find`）
 - 2026-12-30 20:19：自定义索引目录与高频排序持久化全量验证，`cargo test --workspace`（7/7 核心单测通过，含原子持久化、去重、坏 JSON 兜底与重启后排序加权）、`cargo clippy --workspace --all-targets -- -D warnings`（零警告）、`npm.cmd run build` 零错误、`shoot.mjs` 实点设置按钮渲染 940×600 截图验收（0 报错 0 警告），并重编 `target\release\nasus-find.exe`（11.73 MB）通过 3 秒实机启动冒烟（`MainWindowTitle: nasus-find`）
 - 2026-12-30 20:00：本地 AI 会话只读检索全量验证，`cargo test --workspace`（6/6 核心单测通过，含三大 AI 工具合成样本）、`cargo clippy --workspace --all-targets -- -D warnings`（零警告）、`npm.cmd run build` 零错误、`shoot.mjs` 实点 `AI 会话` 标签截屏核对对话流与代码块着色（0 报错 0 警告），并重编 `target\release\nasus-find.exe`（11.64 MB）通过 3 秒实机启动冒烟（`MainWindowTitle: nasus-find`）

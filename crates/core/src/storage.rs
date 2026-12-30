@@ -6,16 +6,50 @@ use serde::{Deserialize, Serialize};
 
 use crate::fs_scanner::default_scan_roots;
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexMode {
+    #[default]
+    Workspace,
+    FullDisk,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PreferredIde {
+    #[default]
+    Auto,
+    Cursor,
+    Vscode,
+    Idea,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub scan_roots: Vec<String>,
     #[serde(default = "default_true")]
     pub enable_ai_sessions: bool,
+    #[serde(default)]
+    pub index_mode: IndexMode,
+    #[serde(default)]
+    pub full_disk_volumes: Vec<String>,
+    #[serde(default = "default_shortcut")]
+    pub shortcut: String,
+    #[serde(default)]
+    pub preferred_ide: PreferredIde,
+    #[serde(default = "default_true")]
+    pub hide_on_blur: bool,
+    #[serde(default)]
+    pub launch_at_startup: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_shortcut() -> String {
+    "Alt+Space".to_string()
 }
 
 impl Default for AppConfig {
@@ -27,6 +61,12 @@ impl Default for AppConfig {
         Self {
             scan_roots: roots,
             enable_ai_sessions: true,
+            index_mode: IndexMode::Workspace,
+            full_disk_volumes: Vec::new(),
+            shortcut: default_shortcut(),
+            preferred_ide: PreferredIde::Auto,
+            hide_on_blur: true,
+            launch_at_startup: false,
         }
     }
 }

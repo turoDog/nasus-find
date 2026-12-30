@@ -2,18 +2,20 @@
 
 面向 Windows 开发者与 AI 重度用户的开源极速搜索工作台（Rust + Tauri v2），旨在提供一个比系统搜索更快、比传统文件工具更懂开发者与 AI 工作流的本地统一入口。
 
-> 当前状态：MVP 1 全部功能已完工（清爽双外观悬浮窗 + 托盘 + 全局快捷键 + 零 UAC 工作区索引 + 拼音/驼峰匹配 + Antigravity / Codex / Claude Code 本地只读 AI 会话检索与对话流预览 + 自定义索引目录与高频排序持久化 + 开发者动作）。
+> 当前状态：MVP 1.5 已完工（32 B 紧凑内存索引 + 独立只读 NTFS MFT / USN 服务 + 零 UAC 工作区无感降级 + 富媒体图片 / Markdown / 目录钻取预览 + 完整桌面端焦点 / 单实例 / 快捷键 / IDE / 开机自启配置）。
 
-## 核心功能规划
+## 核心特性
 
-- **双模式极速文件检索**：零 UAC 工作区高速扫描与实时监听（MVP 1），以及基于 NTFS MFT + USN Journal 的全盘百万级文件秒搜（MVP 1.5）。
-- **中文与代码友好匹配**：开箱支持拼音全拼/首字母、代码驼峰缩写、路径片段匹配、`.gitignore` 与构建目录自动降噪及访问频次排序。
-- **本地 AI 对话统一检索**：只读索引 Codex、Antigravity / Gemini、Claude Code、Cursor 等本地 AI 工具历史会话，快速定位历史方案与命令。
-- **右侧预览与键盘动作流**：全局快捷键秒呼出、右侧代码/Markdown/对话预览，一键打开 IDE、终端进入目录或复制路径。
+- **紧凑并发索引引擎**：32 B `CompactNode` + 连续 UTF-8 `StringArena` + 稀疏 `PinyinPool` + 4 B 字符位掩码 L2 预筛 + 多线程分片 Top-K 检索；102 万合成节点实测常驻 **60.90 MB**，典型击键耗时 **1.92--13.31 ms**。
+- **双模式极速检索（工作区 / 全盘 NTFS）**：主程序始终零 UAC 运行，默认零门槛工作区高速扫描与实时监听；按需单次提权安装 300 KB 独立服务 `nasus-find-ntfs.exe` 后，通过 SDDL 保护的二进制 Named Pipe 解锁全盘百万级文件秒搜与 200 ms 增量同步。
+- **中文拼音与代码驼峰友好**：原生支持拼音全拼 / 首字母、驼峰缩写、Windows 复合搜索语法、`.gitignore` 与噪声目录自动降权及 Frecency 访问频次持久化。
+- **本地 AI 对话只读检索**：严格只读解析 Antigravity / Gemini、Codex、Claude Code 本地会话，支持标题拼音、正文关键词、关联目录定位及结构化对话流与代码块一键复制。
+- **富媒体即时预览与高效交互**：支持代码语法着色、Markdown 渲染 / 源码切换、4 MB 内图片直出预览（含 SVG 沙箱渲染）、目录排序列表单击钻取 / 双击打开、可移除复合筛选轻标签、搜索历史回溯及可拖拽记忆分栏。
+- **完整 Windows 桌面体验**：单实例保护与二次启动唤醒、失焦自动隐藏（含原生弹窗防误触守卫）、真实 IDE 探测（Cursor / VS Code / IntelliJ IDEA，零黑框）、自定义全局快捷键与零 UAC 开机自启。
 
 ## 快速开始
 
-开发环境前提：Windows 10/11、Rust（rustc / cargo）、Visual Studio C++ Build Tools、Node.js（已验证支持 v26+）、WebView2 Runtime（Windows 11 默认内置）。
+开发环境前提：Windows 10/11、Rust（rustc / cargo）、Visual Studio C++ Build Tools、Node.js（已验证 v26+）、WebView2 Runtime（Windows 11 默认内置）。
 
 开发热重载启动（自动拉起 Vite 前端 + Tauri 窗口）：
 
@@ -22,16 +24,23 @@ npm.cmd install
 npm.cmd run tauri dev
 ```
 
-构建可独立双击运行的桌面版（前端资源内嵌、无黑框控制台、无需启动 Vite）：
+构建独立桌面发布版（前端资源内嵌、纯 GUI 无黑框）与可选全盘 NTFS 服务：
 
 ```powershell
 npm.cmd run build
-cargo build -p nasus-find --release --features custom-protocol
+cargo build -p nasus-find --release --features custom-protocol -j 1
+cargo build -p nasus-find-ntfs --release -j 1
 ```
 
-构建产物位于 `target\release\nasus-find.exe`。
+产物位于 `target\release\nasus-find.exe` 与 `target\release\nasus-find-ntfs.exe`（放在同目录即可在设置页按需一键安装全盘服务）。
 
-## 搜索语法（支持零内存增长实时过滤）
+构建 Windows 安装包（NSIS / MSI）：
+
+```powershell
+npm.cmd run tauri build
+```
+
+## 搜索语法（零内存增长实时过滤）
 
 - **布尔与排除**：空格 AND（支持 `"带空格词组"`）、竖线 OR（`makefile | *.rs`）、感叹号 NOT（`readme !node_modules`）
 - **通配符与正则**：`*.rs`、`User*Service.java`、`regex:^IMG_\d+`
@@ -41,12 +50,12 @@ cargo build -p nasus-find --release --features custom-protocol
 
 ## 常用快捷键
 
-- `Alt + Space`（若被占用自动回退至 `Ctrl + Shift + Space`）：全局呼出 / 隐藏居中悬浮搜索框
+- `Alt + Space`（可在设置页切换预设，占用自动回退）：全局呼出 / 隐藏居中悬浮搜索框
 - `Ctrl + /` 或 `F1`：打开 / 关闭应用内搜索语法与快捷键速查浮层（点击示例可直接填入）
-- `Ctrl + ,`：打开 / 关闭索引目录与偏好设置，`F5` / `Ctrl + R`：后台重扫索引
-- `↑` / `↓` 或 `Ctrl + N` / `Ctrl + P`：切换结果，`PageUp` / `PageDown`：快速翻页，`Ctrl + Tab`：循环切换顶部范围标签
-- `Alt + 1` ~ `Alt + 9`：一键直接打开列表第 1--9 项，`Alt + P`：展开 / 折叠右侧预览，`Ctrl + L`：回到搜索框全选
-- `Enter`：默认程序打开，`Ctrl + Enter` / `Ctrl + O`：资源管理器定位，`Ctrl + E`：IDE 打开，`Ctrl + T`：终端进入目录
+- `Ctrl + ,`：打开 / 关闭索引模式、目录与桌面偏好设置，`F5` / `Ctrl + R`：后台重扫索引
+- `↑` / `↓` 或 `Ctrl + N` / `Ctrl + P`：切换结果，`PageUp` / `PageDown`：快速翻页，`Ctrl + Tab`：循环切换范围标签
+- `Alt + 1` ~ `Alt + 9`：一键直接打开列表第 1--9 项，`Alt + ↑ / ↓`：回溯最近搜索历史，`Alt + P`：展开 / 折叠右侧预览，`Ctrl + L`：回到搜索框全选
+- `Enter`：默认程序打开，`Ctrl + Enter` / `Ctrl + O`：资源管理器定位，`Ctrl + E`：默认 IDE 打开，`Ctrl + T`：终端进入目录
 - `Ctrl + C`：复制完整路径或 AI 对话，`Ctrl + Shift + C`：仅复制文件名，`Esc`：逐级返回或隐藏窗口
 
 ## 相关文档
@@ -56,4 +65,4 @@ cargo build -p nasus-find --release --features custom-protocol
 
 ## 许可证
 
-计划采用 MIT 许可证开源（`LICENSE` 文件待随首个可运行版本一并添加）。
+本项目基于 [MIT License](LICENSE) 开源。

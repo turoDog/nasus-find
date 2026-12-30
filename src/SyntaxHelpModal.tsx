@@ -23,6 +23,7 @@ const SHORTCUT_ITEMS = [
   { keys: "↑ ↓ / Ctrl + N P", desc: "上下切换结果（PageUp / Down 翻页）" },
   { keys: "Ctrl + Tab", desc: "循环切换顶部范围标签" },
   { keys: "Alt + 1 ~ 9", desc: "一键直接打开列表第 1--9 项" },
+  { keys: "Alt + ↑ / ↓", desc: "回溯最近搜索历史" },
   { keys: "Alt + P", desc: "展开 / 折叠右侧预览面板" },
   { keys: "Ctrl + L", desc: "聚焦搜索框并全选输入" },
   { keys: "Enter", desc: "使用系统默认程序打开" },

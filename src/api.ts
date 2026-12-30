@@ -3,7 +3,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   DeveloperAction,
   EngineStats,
+  IndexMode,
   ItemKind,
+  NtfsServiceSnapshot,
+  PreferredIde,
   PreviewPayload,
   SearchResponse,
   SearchResult,
@@ -36,6 +39,20 @@ const PREVIEW_DEMO_ITEMS: SearchResult[] = [
     workspaceDir: null,
   },
   {
+    id: "D:\\projects\\nasus-find\\docs\\architecture.md",
+    name: "architecture.md",
+    path: "D:\\projects\\nasus-find\\docs\\architecture.md",
+    parentDir: "D:\\projects\\nasus-find\\docs",
+    ext: "md",
+    kind: "file",
+    sizeBytes: 3840,
+    modifiedSecs: Math.floor(Date.now() / 1000) - 180,
+    score: 940,
+    matchReason: "文件名",
+    subtitle: null,
+    workspaceDir: null,
+  },
+  {
     id: "demo-ai-session-1",
     name: "如何优化百万级文件索引内存占用？",
     path: "C:\\Users\\demo\\.gemini\\antigravity-cli\\brain\\demo-1\\.system_generated\\logs\\transcript.jsonl",
@@ -60,6 +77,20 @@ const PREVIEW_DEMO_ITEMS: SearchResult[] = [
     modifiedSecs: Math.floor(Date.now() / 1000) - 300,
     score: 860,
     matchReason: "文件名",
+    subtitle: null,
+    workspaceDir: null,
+  },
+  {
+    id: "D:\\projects\\nasus-find\\assets\\brand-lens.svg",
+    name: "brand-lens.svg",
+    path: "D:\\projects\\nasus-find\\assets\\brand-lens.svg",
+    parentDir: "D:\\projects\\nasus-find\\assets",
+    ext: "svg",
+    kind: "file",
+    sizeBytes: 1280,
+    modifiedSecs: Math.floor(Date.now() / 1000) - 900,
+    score: 790,
+    matchReason: "图片文件",
     subtitle: null,
     workspaceDir: null,
   },
@@ -141,9 +172,75 @@ export async function getPreview(path: string, kind?: ItemKind): Promise<Preview
       };
     }
 
+    if (path.endsWith(".svg")) {
+      const svg =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect width="320" height="200" rx="18" fill="#0f172a"/><circle cx="144" cy="96" r="46" fill="none" stroke="#38bdf8" stroke-width="10"/><line x1="178" y1="130" x2="216" y2="168" stroke="#0066ff" stroke-width="12" stroke-linecap="round"/><circle cx="144" cy="96" r="14" fill="#38bdf8" opacity="0.25"/></svg>';
+      return {
+        path,
+        kind: "file",
+        content: null,
+        language: "image",
+        truncated: false,
+        binary: false,
+        sizeBytes: 1280,
+        modifiedSecs: Math.floor(Date.now() / 1000) - 900,
+        error: null,
+        messages: null,
+        toolSource: null,
+        workspaceDir: null,
+        imageDataUrl: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`,
+        dirEntries: null,
+      };
+    }
+
+    if (path.endsWith(".md")) {
+      return {
+        path,
+        kind: "file",
+        content:
+          "# nasus-find 架构设计\n\n> 极速本地开发搜索工作台 -- 纯 Rust 紧凑索引 + 零 UAC 默认体验。\n\n## 核心指标\n\n- **102 万节点内存**：实测 `60.90 MB`（32 B 紧凑节点 + String Arena）\n- **击键延迟**：精确文件名 `1.92 ms`、中文拼音 `3.63 ms`\n\n```rust\npub struct CompactNode {\n    pub size_bytes: u64,\n    pub parent_id: u32,\n}\n```\n",
+        language: "markdown",
+        truncated: false,
+        binary: false,
+        sizeBytes: 3840,
+        modifiedSecs: Math.floor(Date.now() / 1000) - 180,
+        error: null,
+        messages: null,
+        toolSource: null,
+        workspaceDir: null,
+        imageDataUrl: null,
+        dirEntries: null,
+      };
+    }
+
+    if (kind === "project" || kind === "directory" || path.endsWith("nasus-find")) {
+      return {
+        path,
+        kind: "project",
+        content: "[DIR]  crates/\n[DIR]  docs/\n[DIR]  src/\n[FILE] Cargo.toml\n[FILE] README.md",
+        language: "directory",
+        truncated: false,
+        binary: false,
+        sizeBytes: 0,
+        modifiedSecs: Math.floor(Date.now() / 1000) - 120,
+        error: null,
+        messages: null,
+        toolSource: null,
+        workspaceDir: null,
+        imageDataUrl: null,
+        dirEntries: [
+          { name: "crates", path: `${path}\\crates`, isDir: true, sizeBytes: 0, ext: null },
+          { name: "docs", path: `${path}\\docs`, isDir: true, sizeBytes: 0, ext: null },
+          { name: "src", path: `${path}\\src`, isDir: true, sizeBytes: 0, ext: null },
+          { name: "Cargo.toml", path: `${path}\\Cargo.toml`, isDir: false, sizeBytes: 512, ext: "toml" },
+          { name: "README.md", path: `${path}\\README.md`, isDir: false, sizeBytes: 4280, ext: "md" },
+        ],
+      };
+    }
+
     return {
       path,
-      kind: path.endsWith("nasus-find") ? "project" : "file",
+      kind: "file",
       content: `// Browser preview mode (Tauri desktop runtime will read real files)\n// Target: ${path}\n\npub fn score_entry(query: &str) -> i32 {\n    // Pinyin initials + CamelCase + Path + Frecency\n    1000\n}\n`,
       language: "rust",
       truncated: false,
@@ -154,6 +251,8 @@ export async function getPreview(path: string, kind?: ItemKind): Promise<Preview
       messages: null,
       toolSource: null,
       workspaceDir: null,
+      imageDataUrl: null,
+      dirEntries: null,
     };
   }
   return invoke<PreviewPayload>("get_preview", { path, kind: kind ?? null });
@@ -170,6 +269,8 @@ export async function getEngineStats(): Promise<EngineStats> {
       roots: ["D:\\projects"],
       indexing: false,
       lastIndexedMs: 42,
+      indexMode: demoSettings.config.indexMode,
+      ntfsConnected: false,
     };
   }
   return invoke<EngineStats>("get_engine_stats");
@@ -211,9 +312,22 @@ let demoSettings: SettingsSnapshot = {
       "C:\\Users\\demo\\Documents",
     ],
     enableAiSessions: true,
+    indexMode: "workspace",
+    fullDiskVolumes: [],
+    shortcut: "Alt+Space",
+    preferredIde: "auto",
+    hideOnBlur: true,
+    launchAtStartup: false,
   },
   configDir: "C:\\Users\\demo\\AppData\\Roaming\\nasus-find",
   frecencyCount: 12,
+  ntfsService: {
+    connected: false,
+    serviceVersion: null,
+    volumes: [],
+    binaryFound: true,
+    message: "NTFS 全盘服务未运行（当前自动使用零 UAC 工作区模式）",
+  },
 };
 
 export async function getSettingsSnapshot(): Promise<SettingsSnapshot> {
@@ -264,6 +378,60 @@ export async function setAiSessionsEnabled(enabled: boolean): Promise<SettingsSn
     return getSettingsSnapshot();
   }
   return invoke<SettingsSnapshot>("set_ai_sessions_enabled", { enabled });
+}
+
+export async function setIndexMode(mode: IndexMode): Promise<SettingsSnapshot> {
+  if (!isTauriRuntime()) {
+    demoSettings.config.indexMode = mode;
+    return getSettingsSnapshot();
+  }
+  return invoke<SettingsSnapshot>("set_index_mode", { mode });
+}
+
+export async function getNtfsServiceStatus(): Promise<NtfsServiceSnapshot> {
+  if (!isTauriRuntime()) {
+    return { ...demoSettings.ntfsService };
+  }
+  return invoke<NtfsServiceSnapshot>("get_ntfs_service_status");
+}
+
+export async function installNtfsService(): Promise<string> {
+  if (!isTauriRuntime()) {
+    return "预览模式：需在桌面端点击安装独立 NTFS 服务";
+  }
+  return invoke<string>("install_ntfs_service");
+}
+
+export async function setShortcut(shortcut: string): Promise<SettingsSnapshot> {
+  if (!isTauriRuntime()) {
+    demoSettings.config.shortcut = shortcut;
+    return getSettingsSnapshot();
+  }
+  return invoke<SettingsSnapshot>("set_shortcut", { shortcut });
+}
+
+export async function setPreferredIde(ide: PreferredIde): Promise<SettingsSnapshot> {
+  if (!isTauriRuntime()) {
+    demoSettings.config.preferredIde = ide;
+    return getSettingsSnapshot();
+  }
+  return invoke<SettingsSnapshot>("set_preferred_ide", { ide });
+}
+
+export async function setHideOnBlur(enabled: boolean): Promise<SettingsSnapshot> {
+  if (!isTauriRuntime()) {
+    demoSettings.config.hideOnBlur = enabled;
+    return getSettingsSnapshot();
+  }
+  return invoke<SettingsSnapshot>("set_hide_on_blur", { enabled });
+}
+
+export async function setLaunchAtStartup(enabled: boolean): Promise<SettingsSnapshot> {
+  if (!isTauriRuntime()) {
+    demoSettings.config.launchAtStartup = enabled;
+    return getSettingsSnapshot();
+  }
+  return invoke<SettingsSnapshot>("set_launch_at_startup", { enabled });
 }
 
 export async function clearFrecencyHistory(): Promise<SettingsSnapshot> {

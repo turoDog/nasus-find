@@ -417,6 +417,8 @@ pub fn read_session_preview(path: &Path) -> PreviewPayload {
                 messages: None,
                 tool_source: None,
                 workspace_dir: None,
+                image_data_url: None,
+                dir_entries: None,
             };
         }
     };
@@ -439,6 +441,8 @@ pub fn read_session_preview(path: &Path) -> PreviewPayload {
             messages: None,
             tool_source: Some(tool.label().to_string()),
             workspace_dir: None,
+            image_data_url: None,
+            dir_entries: None,
         };
     };
 
@@ -477,5 +481,7 @@ pub fn read_session_preview(path: &Path) -> PreviewPayload {
         messages: Some(messages),
         tool_source: Some(tool.label().to_string()),
         workspace_dir: parsed.workspace_dir,
+        image_data_url: None,
+        dir_entries: None,
     }
 }

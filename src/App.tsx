@@ -16,6 +16,7 @@ import {
   FolderOpen,
   GitBranch,
   HelpCircle,
+  History,
   Moon,
   PanelRight,
   RefreshCw,
@@ -37,14 +38,19 @@ import {
   onOverlayShown,
   rebuildIndex,
   searchItems,
+  setIndexMode,
 } from "./api";
 import appIconUrl from "./assets/app-icon.png";
+import { DirectoryPreview } from "./DirectoryPreview";
+import { ImagePreview } from "./ImagePreview";
+import { MarkdownPreview } from "./MarkdownPreview";
 import { SessionPreview } from "./SessionPreview";
 import { SettingsPanel } from "./SettingsPanel";
 import { SyntaxHelpModal } from "./SyntaxHelpModal";
 import { renderHighlightedLine, renderMatchedText } from "./syntax";
 import type {
   DeveloperAction,
+  DirPreviewEntry,
   EngineStats,
   ItemKind,
   PreviewPayload,
@@ -55,6 +61,94 @@ import type {
 type ThemeMode = "light" | "dark";
 
 const THEME_STORAGE_KEY = "nasus-find-theme-v3";
+const SHOW_PREVIEW_STORAGE_KEY = "nasus-find-show-preview-v1";
+const SPLIT_RATIO_STORAGE_KEY = "nasus-find-split-ratio-v1";
+const MD_MODE_STORAGE_KEY = "nasus-find-md-mode-v1";
+const HISTORY_STORAGE_KEY = "nasus-find-history-v1";
+const DEFAULT_SPLIT_PCT = 43;
+const MAX_SEARCH_HISTORY = 20;
+
+interface FilterChip {
+  raw: string;
+  label: string;
+  negated: boolean;
+}
+
+function loadSavedBoolean(key: string, fallback: boolean): boolean {
+  if (typeof window === "undefined") return fallback;
+  const raw = window.localStorage.getItem(key);
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return fallback;
+}
+
+function loadSavedSplitPct(): number {
+  if (typeof window === "undefined") return DEFAULT_SPLIT_PCT;
+  const n = Number(window.localStorage.getItem(SPLIT_RATIO_STORAGE_KEY));
+  if (!Number.isFinite(n)) return DEFAULT_SPLIT_PCT;
+  return Math.min(62, Math.max(28, n));
+}
+
+function loadSavedHistory(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(HISTORY_STORAGE_KEY) || "[]");
+    if (Array.isArray(parsed)) {
+      return parsed.filter((v): v is string => typeof v === "string" && v.trim().length > 0).slice(0, MAX_SEARCH_HISTORY);
+    }
+  } catch {
+    // ignore corrupt history
+  }
+  return [];
+}
+
+function extractFilterChips(query: string): FilterChip[] {
+  const chips: FilterChip[] = [];
+  const tokens = query.trim().split(/\s+/).filter(Boolean);
+  for (const tok of tokens) {
+    if (tok === "|" || tok === "!") continue;
+    const negated = tok.startsWith("!");
+    const body = negated ? tok.slice(1) : tok;
+    const lower = body.toLowerCase();
+
+    const isDrivePath = /^[a-z]:[\\/]/i.test(body);
+    const isHomePath = body.startsWith("~/") || body.startsWith("~\\");
+    const isStructured =
+      isDrivePath ||
+      isHomePath ||
+      negated ||
+      lower === "noext:" ||
+      /^(ext|kind|size|dm|in|regex|file|folder|d):/i.test(lower);
+
+    if (isStructured) {
+      let label = tok;
+      if (lower.startsWith("ext:")) label = `后缀 ${body.slice(4)}`;
+      else if (lower.startsWith("kind:")) label = `类别 ${body.slice(5)}`;
+      else if (lower.startsWith("size:")) label = `大小 ${body.slice(5)}`;
+      else if (lower.startsWith("dm:")) label = `日期 ${body.slice(3)}`;
+      else if (lower.startsWith("in:")) label = `目录 ${body.slice(3)}`;
+      else if (lower === "noext:") label = "无后缀";
+      else if (negated) label = `排除 ${body}`;
+      chips.push({ raw: tok, label, negated });
+    }
+  }
+  return chips;
+}
+
+function removeQueryToken(query: string, tokenToRemove: string): string {
+  let removed = false;
+  const kept = query
+    .trim()
+    .split(/\s+/)
+    .filter((tok) => {
+      if (!removed && tok === tokenToRemove) {
+        removed = true;
+        return false;
+      }
+      return true;
+    });
+  return kept.join(" ");
+}
 
 const SCOPE_TABS = [
   { id: "all", label: "全部", prefix: "" },
@@ -156,6 +250,7 @@ function KindIcon({ kind, selected }: { kind: ItemKind; selected?: boolean }) {
 
 export default function App() {
   const rootRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const openBtnRef = useRef<HTMLButtonElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -171,7 +266,20 @@ export default function App() {
   const [preview, setPreview] = useState<PreviewPayload | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [wrapLines, setWrapLines] = useState(true);
-  const [showPreview, setShowPreview] = useState(true);
+  const [showPreview, setShowPreview] = useState<boolean>(() =>
+    loadSavedBoolean(SHOW_PREVIEW_STORAGE_KEY, true)
+  );
+  const [leftWidthPct, setLeftWidthPct] = useState<number>(loadSavedSplitPct);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const [mdRenderMode, setMdRenderMode] = useState<"rendered" | "source">(() =>
+    typeof window !== "undefined" &&
+    window.localStorage.getItem(MD_MODE_STORAGE_KEY) === "source"
+      ? "source"
+      : "rendered"
+  );
+  const [searchHistory, setSearchHistory] = useState<string[]>(loadSavedHistory);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyCursor, setHistoryCursor] = useState(-1);
   const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSnapshot, setSettingsSnapshot] =
@@ -180,11 +288,62 @@ export default function App() {
   const [copied, setCopied] = useState(false);
 
   const selectedItem = results[selectedIndex] ?? null;
+  const filterChips = useMemo(() => extractFilterChips(query), [query]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     window.localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme]);
+
+  useEffect(() => {
+    window.localStorage.setItem(SHOW_PREVIEW_STORAGE_KEY, String(showPreview));
+  }, [showPreview]);
+
+  useEffect(() => {
+    window.localStorage.setItem(
+      SPLIT_RATIO_STORAGE_KEY,
+      String(Math.round(leftWidthPct * 10) / 10)
+    );
+  }, [leftWidthPct]);
+
+  useEffect(() => {
+    window.localStorage.setItem(MD_MODE_STORAGE_KEY, mdRenderMode);
+  }, [mdRenderMode]);
+
+  useEffect(() => {
+    if (!draggingSplit) return;
+    const onMove = (ev: PointerEvent) => {
+      const rect = mainRef.current?.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return;
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      setLeftWidthPct(Math.min(62, Math.max(28, pct)));
+    };
+    const onUp = () => setDraggingSplit(false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [draggingSplit]);
+
+  const recordSearchHistory = useCallback((raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    setSearchHistory((prev) => {
+      const next = [trimmed, ...prev.filter((q) => q !== trimmed)].slice(
+        0,
+        MAX_SEARCH_HISTORY
+      );
+      try {
+        window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    setHistoryCursor(-1);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -306,6 +465,8 @@ export default function App() {
   const handleAction = useCallback(
     async (action: DeveloperAction) => {
       if (!selectedItem) return;
+      recordSearchHistory(query);
+      setHistoryOpen(false);
       if (action === "record_copy") {
         const copyTarget =
           selectedItem.kind === "ai_session" && preview?.content
@@ -346,7 +507,30 @@ export default function App() {
         showToast(String(err));
       }
     },
-    [selectedItem, preview, showToast]
+    [selectedItem, preview, showToast, query, recordSearchHistory]
+  );
+
+  const handleDirDrillDown = useCallback((entry: DirPreviewEntry) => {
+    const next = entry.isDir
+      ? `${entry.path.replace(/[\\/]+$/, "")}\\`
+      : entry.path;
+    setQuery(next);
+    setSelectedIndex(0);
+    setHistoryOpen(false);
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  }, []);
+
+  const handleOpenPathDirect = useCallback(
+    async (targetPath: string) => {
+      try {
+        const msg = await executeAction(targetPath, "open");
+        showToast(msg);
+        window.setTimeout(() => void hideWindow(), 120);
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [showToast]
   );
 
   const applyFilterPrefix = useCallback(
@@ -385,7 +569,10 @@ export default function App() {
 
       if (e.key === "Escape") {
         e.preventDefault();
-        if (helpOpen) {
+        if (historyOpen) {
+          setHistoryOpen(false);
+          window.setTimeout(() => inputRef.current?.focus(), 0);
+        } else if (helpOpen) {
           setHelpOpen(false);
           window.setTimeout(() => inputRef.current?.focus(), 0);
         } else if (settingsOpen) {
@@ -496,6 +683,22 @@ export default function App() {
           setShowPreview((v) => !v);
           return;
         }
+        if (e.key === "ArrowUp" && searchHistory.length > 0) {
+          e.preventDefault();
+          const nextIdx = Math.min(searchHistory.length - 1, historyCursor + 1);
+          setHistoryCursor(nextIdx);
+          setQuery(searchHistory[nextIdx]);
+          setSelectedIndex(0);
+          return;
+        }
+        if (e.key === "ArrowDown" && historyCursor >= 0) {
+          e.preventDefault();
+          const nextIdx = historyCursor - 1;
+          setHistoryCursor(nextIdx);
+          setQuery(nextIdx >= 0 ? searchHistory[nextIdx] : "");
+          setSelectedIndex(0);
+          return;
+        }
         if (e.key >= "1" && e.key <= "9") {
           const idx = Number(e.key) - 1;
           const target = results[idx];
@@ -581,6 +784,9 @@ export default function App() {
     query,
     settingsOpen,
     helpOpen,
+    historyOpen,
+    searchHistory,
+    historyCursor,
     activePrefix,
     applyFilterPrefix,
     refreshSettings,
@@ -744,7 +950,7 @@ export default function App() {
         {!settingsOpen && (
           <>
             {/* Primary Search Bar */}
-            <div className="flex items-center gap-3 px-5 py-3">
+            <div className="relative flex items-center gap-3 px-5 py-3">
           <Search
             className="h-5 w-5 shrink-0"
             style={{ color: "var(--accent)" }}
@@ -756,6 +962,7 @@ export default function App() {
             onChange={(e) => {
               setQuery(e.target.value);
               setSelectedIndex(0);
+              setHistoryCursor(-1);
             }}
             onPaste={handleInputPaste}
             placeholder="搜索文件、拼音、驼峰或语法（如 ext:rs;ts、!node_modules、dm:today，按 Ctrl+/ 看速查）"
@@ -765,12 +972,27 @@ export default function App() {
             spellCheck={false}
             autoComplete="off"
           />
+          {searchHistory.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setHistoryOpen((v) => !v)}
+              title="最近搜索历史 (Alt+↑/↓)"
+              aria-label="最近搜索历史"
+              className="ui-transition shrink-0 rounded-md p-1 hover:bg-[var(--bg-hover)]"
+              style={{
+                color: historyOpen ? "var(--accent)" : "var(--text-muted)",
+              }}
+            >
+              <History className="h-4 w-4" />
+            </button>
+          )}
           {query && (
             <button
               type="button"
               onClick={() => {
                 setQuery("");
                 setSelectedIndex(0);
+                setHistoryCursor(-1);
                 inputRef.current?.focus();
               }}
               className="ui-transition shrink-0 text-[13px] hover:opacity-80"
@@ -785,6 +1007,55 @@ export default function App() {
           >
             {formatElapsed(elapsedUs)}
           </span>
+
+          {historyOpen && searchHistory.length > 0 && (
+            <div
+              className="absolute right-5 top-full z-40 mt-1 w-[360px] max-h-[260px] overflow-y-auto rounded-lg shadow-lg py-1"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                border: "1px solid var(--border-strong)",
+              }}
+            >
+              <div
+                className="flex items-center justify-between px-3 py-1.5 text-[12px]"
+                style={{
+                  color: "var(--text-muted)",
+                  borderBottom: "1px solid var(--border-hairline)",
+                }}
+              >
+                <span>最近搜索（Alt+↑ / ↓ 快速回溯）</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchHistory([]);
+                    setHistoryOpen(false);
+                    setHistoryCursor(-1);
+                    window.localStorage.removeItem(HISTORY_STORAGE_KEY);
+                  }}
+                  className="hover:opacity-80"
+                  style={{ color: "var(--accent)" }}
+                >
+                  清空历史
+                </button>
+              </div>
+              {searchHistory.map((h) => (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => {
+                    setQuery(h);
+                    setSelectedIndex(0);
+                    setHistoryOpen(false);
+                    inputRef.current?.focus();
+                  }}
+                  className="ui-transition w-full truncate px-3 py-1.5 text-left font-code text-[13px] hover:bg-[var(--bg-hover)]"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  {h}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Connected Segmented Scope Tabs */}
@@ -826,11 +1097,84 @@ export default function App() {
                 {queryWarning}
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                const isFull = stats?.indexMode === "full_disk";
+                if (!isFull && !settingsSnapshot?.ntfsService.connected) {
+                  setHelpOpen(false);
+                  setSettingsOpen(true);
+                  void refreshSettings();
+                  showToast("开启全盘模式需先安装独立 NTFS 服务");
+                  return;
+                }
+                const nextMode = isFull ? "workspace" : "full_disk";
+                void setIndexMode(nextMode)
+                  .then((snap) => {
+                    setSettingsSnapshot(snap);
+                    void refreshStats();
+                    showToast(
+                      nextMode === "full_disk"
+                        ? "已切换至全盘 NTFS 秒搜模式"
+                        : "已切换至仅工作区模式"
+                    );
+                  })
+                  .catch((err) => showToast(String(err)));
+              }}
+              title="切换仅工作区 / 全盘 NTFS 模式"
+              className="ui-transition rounded px-2 py-0.5 text-[12px] font-medium hover:opacity-85"
+              style={{
+                backgroundColor:
+                  stats?.indexMode === "full_disk"
+                    ? "var(--accent-soft)"
+                    : "var(--bg-subtle)",
+                color:
+                  stats?.indexMode === "full_disk"
+                    ? "var(--accent)"
+                    : "var(--text-muted)",
+              }}
+            >
+              {stats?.indexMode === "full_disk" ? "全盘 NTFS" : "工作区"}
+            </button>
             <span style={{ color: "var(--text-muted)" }}>
               {results.length} 项结果
             </span>
           </div>
         </div>
+
+        {/* Active Structured Filter Chips (only shown when structured syntax is active) */}
+        {filterChips.length > 0 && (
+          <div
+            className="flex items-center gap-1.5 flex-wrap px-5 py-1.5"
+            style={{
+              backgroundColor: "var(--bg-shell)",
+              borderTop: "1px solid var(--border-hairline)",
+            }}
+          >
+            {filterChips.map((chip, idx) => (
+              <button
+                key={`${chip.raw}-${idx}`}
+                type="button"
+                onClick={() => {
+                  setQuery((q) => removeQueryToken(q, chip.raw));
+                  setSelectedIndex(0);
+                  inputRef.current?.focus();
+                }}
+                title={`点击移除筛选：${chip.raw}`}
+                className="ui-transition inline-flex items-center gap-1 rounded px-2 py-0.5 font-code text-[12px] hover:opacity-80"
+                style={{
+                  backgroundColor: chip.negated
+                    ? "rgba(225, 29, 72, 0.1)"
+                    : "var(--accent-soft)",
+                  color: chip.negated ? "#e11d48" : "var(--accent)",
+                }}
+              >
+                <span>{chip.label}</span>
+                <X className="h-3 w-3" />
+              </button>
+            ))}
+          </div>
+        )}
           </>
         )}
       </header>
@@ -841,6 +1185,9 @@ export default function App() {
           snapshot={settingsSnapshot}
           onChange={(next) => {
             setSettingsSnapshot(next);
+            if (next.config.shortcut) {
+              setShortcutLabel(next.config.shortcut);
+            }
             void refreshStats();
           }}
           onClose={() => {
@@ -850,15 +1197,13 @@ export default function App() {
           onToast={showToast}
         />
       ) : (
-        <main className="flex-1 min-h-0 flex">
+        <main ref={mainRef} className="flex-1 min-h-0 flex">
         {/* Left Results Rail */}
         <section
-          className={`${showPreview ? "w-[43%]" : "w-full"} flex flex-col min-h-0`}
+          className="flex flex-col min-h-0 shrink-0"
           style={{
+            width: showPreview ? `${leftWidthPct}%` : "100%",
             backgroundColor: "var(--bg-shell)",
-            borderRight: showPreview
-              ? "1px solid var(--border-hairline)"
-              : undefined,
           }}
         >
           {results.length === 0 ? (
@@ -952,10 +1297,32 @@ export default function App() {
           )}
         </section>
 
-        {/* Right Instant Preview Stage */}
+        {/* Draggable Split Divider + Right Instant Preview Stage */}
         {showPreview && (
+          <>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖拽调节左右分栏宽度，双击重置"
+            title="拖拽调节预览宽度（双击重置）"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setDraggingSplit(true);
+            }}
+            onDoubleClick={() => setLeftWidthPct(DEFAULT_SPLIT_PCT)}
+            className="w-[5px] -mx-[2px] z-10 shrink-0 cursor-col-resize flex justify-center group"
+          >
+            <div
+              className="w-[1px] h-full ui-transition"
+              style={{
+                backgroundColor: draggingSplit
+                  ? "var(--accent)"
+                  : "var(--border-hairline)",
+              }}
+            />
+          </div>
         <section
-          className="w-[57%] flex flex-col min-h-0"
+          className="flex-1 min-w-0 flex flex-col min-h-0"
           style={{ backgroundColor: "var(--bg-surface)" }}
         >
           {selectedItem ? (
@@ -1089,21 +1456,43 @@ export default function App() {
                     </div>
                   </div>
 
-                  {selectedItem.kind !== "ai_session" &&
-                    previewLines.length > 0 && (
+                  <div className="flex items-center gap-3">
+                    {preview?.language === "markdown" && previewLines.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setWrapLines((v) => !v)}
-                        className="ui-transition text-[13px] hover:opacity-80"
-                        style={{
-                          color: wrapLines
-                            ? "var(--accent)"
-                            : "var(--text-muted)",
-                        }}
+                        onClick={() =>
+                          setMdRenderMode((m) =>
+                            m === "rendered" ? "source" : "rendered"
+                          )
+                        }
+                        className="ui-transition text-[13px] font-medium hover:opacity-80"
+                        style={{ color: "var(--accent)" }}
                       >
-                        {wrapLines ? "自动换行" : "横向滚动"}
+                        {mdRenderMode === "rendered" ? "查看源码" : "渲染预览"}
                       </button>
                     )}
+                    {selectedItem.kind !== "ai_session" &&
+                      !preview?.imageDataUrl &&
+                      !preview?.dirEntries &&
+                      !(
+                        preview?.language === "markdown" &&
+                        mdRenderMode === "rendered"
+                      ) &&
+                      previewLines.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setWrapLines((v) => !v)}
+                          className="ui-transition text-[13px] hover:opacity-80"
+                          style={{
+                            color: wrapLines
+                              ? "var(--accent)"
+                              : "var(--text-muted)",
+                          }}
+                        >
+                          {wrapLines ? "自动换行" : "横向滚动"}
+                        </button>
+                      )}
+                  </div>
                 </div>
               </div>
 
@@ -1132,13 +1521,29 @@ export default function App() {
                     truncated={preview.truncated}
                     onCopyText={copyArbitraryText}
                   />
+                ) : preview?.imageDataUrl ? (
+                  <ImagePreview
+                    src={preview.imageDataUrl}
+                    name={selectedItem.name}
+                    ext={selectedItem.ext}
+                    sizeBytes={preview.sizeBytes}
+                  />
+                ) : preview?.dirEntries ? (
+                  <DirectoryPreview
+                    entries={preview.dirEntries}
+                    truncated={preview.truncated}
+                    onDrillDown={handleDirDrillDown}
+                    onOpenEntry={(ent) => void handleOpenPathDirect(ent.path)}
+                  />
                 ) : preview?.binary ? (
                   <div className="h-full flex flex-col items-center justify-center text-center bg-precision-grid rounded-lg px-6">
                     <p
                       className="text-[14px] font-medium"
                       style={{ color: "var(--text-primary)" }}
                     >
-                      二进制文件暂不提供文本预览
+                      {preview.language === "image"
+                        ? "图片文件超过 4 MB 预览上限"
+                        : "二进制文件暂不提供文本预览"}
                     </p>
                     <p
                       className="mt-1 text-[13px]"
@@ -1147,6 +1552,14 @@ export default function App() {
                       文件大小 {formatBytes(preview.sizeBytes)}，按 Enter 可直接用默认程序打开
                     </p>
                   </div>
+                ) : preview?.language === "markdown" &&
+                  mdRenderMode === "rendered" &&
+                  preview.content ? (
+                  <MarkdownPreview
+                    content={preview.content}
+                    truncated={preview.truncated}
+                    onCopyText={copyArbitraryText}
+                  />
                 ) : previewLines.length > 0 ? (
                   <div
                     className={`font-code text-[13px] leading-6 ${
@@ -1215,6 +1628,7 @@ export default function App() {
             </div>
           )}
         </section>
+          </>
         )}
         </main>
       )}

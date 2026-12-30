@@ -67,6 +67,16 @@ pub struct AiMessage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DirPreviewEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub ext: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PreviewPayload {
     pub path: String,
     pub kind: ItemKind,
@@ -80,6 +90,8 @@ pub struct PreviewPayload {
     pub messages: Option<Vec<AiMessage>>,
     pub tool_source: Option<String>,
     pub workspace_dir: Option<String>,
+    pub image_data_url: Option<String>,
+    pub dir_entries: Option<Vec<DirPreviewEntry>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,4 +105,6 @@ pub struct EngineStats {
     pub roots: Vec<String>,
     pub indexing: bool,
     pub last_indexed_ms: u64,
+    pub index_mode: String,
+    pub ntfs_connected: bool,
 }

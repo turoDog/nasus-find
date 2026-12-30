@@ -1,9 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
 
+use crate::compact::{FileIndex, NodeInsertMeta, NO_PARENT};
 use crate::matcher::build_entry;
 use crate::model::{IndexedEntry, ItemKind};
 
@@ -142,4 +143,108 @@ pub fn scan_roots(roots: &[PathBuf], max_entries: usize) -> Vec<IndexedEntry> {
     }
 
     results
+}
+
+/// Directly scan configured roots into a compact `FileIndex` with zero intermediate fat `IndexedEntry`
+/// allocations and O(1) parent-directory caching per folder.
+pub fn scan_roots_compact(roots: &[PathBuf], max_entries: usize) -> FileIndex {
+    let mut index = FileIndex::with_capacity(max_entries.min(32_768), max_entries.min(32_768) * 20);
+    let mut parent_cache: HashMap<PathBuf, u32> = HashMap::with_capacity(1024);
+    let mut seen_paths: HashSet<String> = HashSet::new();
+
+    for root in roots {
+        if !root.exists() {
+            continue;
+        }
+
+        let walker = WalkBuilder::new(root)
+            .hidden(false)
+            .git_ignore(true)
+            .git_global(false)
+            .git_exclude(true)
+            .max_depth(Some(8))
+            .filter_entry(|entry| {
+                if entry.depth() == 0 {
+                    return true;
+                }
+                let name = entry.file_name().to_string_lossy();
+                if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    return !SKIP_DIR_NAMES.iter().any(|skip| name.eq_ignore_ascii_case(skip));
+                }
+                true
+            })
+            .build();
+
+        for dent in walker.flatten() {
+            if dent.depth() == 0 {
+                continue;
+            }
+            if index.len() >= max_entries {
+                index.shrink_to_fit();
+                return index;
+            }
+
+            let path = dent.path();
+            let path_key = path.to_string_lossy().to_lowercase();
+            if !seen_paths.insert(path_key) {
+                continue;
+            }
+
+            let Ok(meta) = dent.metadata() else {
+                continue;
+            };
+            let modified = modified_unix_secs(&meta);
+            let Some(name_os) = path.file_name() else {
+                continue;
+            };
+            let name = name_os.to_string_lossy();
+
+            let parent_id = if let Some(parent) = path.parent() {
+                if let Some(&pid) = parent_cache.get(parent) {
+                    pid
+                } else {
+                    let pid = index.ensure_dir_path(parent, 0, true);
+                    parent_cache.insert(parent.to_path_buf(), pid);
+                    pid
+                }
+            } else {
+                NO_PARENT
+            };
+
+            if meta.is_dir() {
+                let kind = if path.join(".git").exists() {
+                    ItemKind::Project
+                } else {
+                    ItemKind::Directory
+                };
+                let dir_id = index.insert_child_bulk(
+                    parent_id,
+                    &name,
+                    NodeInsertMeta {
+                        kind,
+                        size_bytes: 0,
+                        modified_secs: modified,
+                        volume_id: 0,
+                        is_workspace: true,
+                    },
+                );
+                parent_cache.insert(path.to_path_buf(), dir_id);
+            } else if meta.is_file() {
+                index.insert_child_bulk(
+                    parent_id,
+                    &name,
+                    NodeInsertMeta {
+                        kind: ItemKind::File,
+                        size_bytes: meta.len(),
+                        modified_secs: modified,
+                        volume_id: 0,
+                        is_workspace: true,
+                    },
+                );
+            }
+        }
+    }
+
+    index.shrink_to_fit();
+    index
 }

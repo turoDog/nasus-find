@@ -1918,6 +1918,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1930,6 +1931,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "nasus-find-ntfs"
+version = "0.1.0"
+dependencies = [
+ "nasus-find-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

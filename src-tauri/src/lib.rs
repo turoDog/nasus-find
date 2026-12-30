@@ -1,19 +1,32 @@
+mod ntfs_client;
+mod platform;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use nasus_find_core::{
     dedup_root_strings, default_config_dir, detect_session_tool, load_config, load_frecency,
     normalize_root_key, read_preview, read_session_preview, save_config, save_frecency,
-    scan_default_ai_sessions, scan_roots, AppConfig, EngineStats, ItemKind, PreviewPayload,
-    SearchEngine, SearchResponse, DEFAULT_PREVIEW_BYTES, DEFAULT_RESULT_LIMIT,
+    scan_default_ai_sessions, scan_roots_compact, AppConfig, EngineStats, IndexMode, ItemKind,
+    PreferredIde, PreviewPayload, SearchEngine, SearchResponse, DEFAULT_PREVIEW_BYTES,
+    DEFAULT_RESULT_LIMIT,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use ntfs_client::{
+    install_ntfs_service_elevated, probe_ntfs_service, run_ntfs_subscription_blocking,
+    NtfsServiceSnapshot,
+};
+use platform::{
+    open_folder_picker_dialog, open_in_preferred_ide, open_terminal_at, open_with_system_default,
+    set_windows_launch_at_startup, SingleInstanceGuard,
+};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const MAX_INDEXED_ENTRIES: usize = 120_000;
@@ -25,6 +38,7 @@ struct SettingsSnapshot {
     config: AppConfig,
     config_dir: String,
     frecency_count: usize,
+    ntfs_service: NtfsServiceSnapshot,
 }
 
 struct AppState {
@@ -32,12 +46,35 @@ struct AppState {
     config: Arc<RwLock<AppConfig>>,
     config_dir: PathBuf,
     watcher: Mutex<Option<RecommendedWatcher>>,
+    ntfs_stop: Mutex<Arc<AtomicBool>>,
     active_shortcut: RwLock<String>,
+    dialog_open: Arc<AtomicBool>,
+    last_shown_ms: Arc<AtomicU64>,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn strip_verbatim_prefix(path: &Path) -> String {
     let raw = path.to_string_lossy();
     raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
+
+fn show_overlay(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        app.state::<AppState>()
+            .last_shown_ms
+            .store(now_epoch_ms(), Ordering::SeqCst);
+        let _ = window.center();
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        let _ = app.emit("overlay-shown", ());
+    }
 }
 
 fn toggle_overlay(app: &AppHandle) {
@@ -46,39 +83,72 @@ fn toggle_overlay(app: &AppHandle) {
         if is_visible {
             let _ = window.hide();
         } else {
-            let _ = window.center();
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-            let _ = app.emit("overlay-shown", ());
+            show_overlay(app);
         }
     }
+}
+
+fn rotate_ntfs_stop_token(slot: &Mutex<Arc<AtomicBool>>) -> Arc<AtomicBool> {
+    let next = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = slot.lock() {
+        guard.store(true, Ordering::SeqCst);
+        *guard = Arc::clone(&next);
+    }
+    next
+}
+
+fn run_workspace_index(
+    app: &AppHandle,
+    engine: &Arc<RwLock<SearchEngine>>,
+    config: &AppConfig,
+) {
+    let started = Instant::now();
+    let roots: Vec<PathBuf> = config.scan_roots.iter().map(PathBuf::from).collect();
+    let files = scan_roots_compact(&roots, MAX_INDEXED_ENTRIES);
+    let sessions = if config.enable_ai_sessions {
+        scan_default_ai_sessions(MAX_AI_SESSIONS)
+    } else {
+        Vec::new()
+    };
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+
+    if let Ok(mut guard) = engine.write() {
+        guard.set_full_disk_mode(false);
+        guard.set_ntfs_connected(false);
+        guard.replace_compact_index(files, sessions, config.scan_roots.clone(), elapsed_ms);
+    }
+
+    let _ = app.emit("index-updated", ());
 }
 
 fn start_background_indexing(
     app: AppHandle,
     engine: Arc<RwLock<SearchEngine>>,
     config: AppConfig,
+    stop_token: Arc<AtomicBool>,
 ) {
     if let Ok(mut guard) = engine.write() {
         guard.set_indexing(true);
     }
 
     std::thread::spawn(move || {
-        let started = Instant::now();
-        let roots: Vec<PathBuf> = config.scan_roots.iter().map(PathBuf::from).collect();
-        let mut entries = scan_roots(&roots, MAX_INDEXED_ENTRIES);
-        if config.enable_ai_sessions {
-            let sessions = scan_default_ai_sessions(MAX_AI_SESSIONS);
-            entries.extend(sessions);
+        if config.index_mode == IndexMode::FullDisk {
+            if run_ntfs_subscription_blocking(
+                &app,
+                &engine,
+                &config,
+                MAX_AI_SESSIONS,
+                &stop_token,
+            )
+            .is_ok()
+            {
+                return;
+            }
+            if stop_token.load(Ordering::Relaxed) {
+                return;
+            }
         }
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-
-        if let Ok(mut guard) = engine.write() {
-            guard.replace_entries(entries, config.scan_roots, elapsed_ms);
-        }
-
-        let _ = app.emit("index-updated", ());
+        run_workspace_index(&app, &engine, &config);
     });
 }
 
@@ -145,6 +215,7 @@ fn build_snapshot(state: &AppState) -> Result<SettingsSnapshot, String> {
         config,
         config_dir: strip_verbatim_prefix(&state.config_dir),
         frecency_count,
+        ntfs_service: probe_ntfs_service(),
     })
 }
 
@@ -236,7 +307,8 @@ fn add_scan_root(
     };
 
     reload_watcher(&state, &updated.scan_roots);
-    start_background_indexing(app, Arc::clone(&state.engine), updated);
+    let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
+    start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
     build_snapshot(&state)
 }
 
@@ -260,7 +332,8 @@ fn remove_scan_root(
     };
 
     reload_watcher(&state, &updated.scan_roots);
-    start_background_indexing(app, Arc::clone(&state.engine), updated);
+    let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
+    start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
     build_snapshot(&state)
 }
 
@@ -281,7 +354,8 @@ fn reset_scan_roots(
     };
 
     reload_watcher(&state, &updated.scan_roots);
-    start_background_indexing(app, Arc::clone(&state.engine), updated);
+    let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
+    start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
     build_snapshot(&state)
 }
 
@@ -301,7 +375,144 @@ fn set_ai_sessions_enabled(
         guard.clone()
     };
 
-    start_background_indexing(app, Arc::clone(&state.engine), updated);
+    let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
+    start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+fn set_index_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: IndexMode,
+) -> Result<SettingsSnapshot, String> {
+    let updated = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "配置锁写入失败".to_string())?;
+        guard.index_mode = mode;
+        save_config(&state.config_dir, &guard)?;
+        guard.clone()
+    };
+
+    if updated.index_mode == IndexMode::Workspace {
+        reload_watcher(&state, &updated.scan_roots);
+    }
+    let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
+    start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+fn get_ntfs_service_status() -> NtfsServiceSnapshot {
+    probe_ntfs_service()
+}
+
+#[tauri::command]
+fn install_ntfs_service(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    state.dialog_open.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(false);
+    }
+
+    let result = install_ntfs_service_elevated();
+
+    state.last_shown_ms.store(now_epoch_ms(), Ordering::SeqCst);
+    state.dialog_open.store(false, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_focus();
+    }
+    result
+}
+
+#[tauri::command]
+fn set_shortcut(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shortcut: String,
+) -> Result<SettingsSnapshot, String> {
+    let next = shortcut.trim().to_string();
+    if next.is_empty() {
+        return Err("快捷键不能为空".to_string());
+    }
+
+    let prev = state
+        .active_shortcut
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_else(|_| "Alt+Space".to_string());
+
+    if !prev.eq_ignore_ascii_case(&next) {
+        let gs = app.global_shortcut();
+        let _ = gs.unregister(prev.as_str());
+        if let Err(err) = gs.register(next.as_str()) {
+            let _ = gs.register(prev.as_str());
+            return Err(format!("无法注册快捷键 {next}（可能已被占用）：{err}"));
+        }
+        if let Ok(mut guard) = state.active_shortcut.write() {
+            *guard = next.clone();
+        }
+    }
+
+    {
+        let mut cfg = state
+            .config
+            .write()
+            .map_err(|_| "配置锁写入失败".to_string())?;
+        cfg.shortcut = next;
+        save_config(&state.config_dir, &cfg)?;
+    }
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+fn set_preferred_ide(
+    state: State<'_, AppState>,
+    ide: PreferredIde,
+) -> Result<SettingsSnapshot, String> {
+    {
+        let mut cfg = state
+            .config
+            .write()
+            .map_err(|_| "配置锁写入失败".to_string())?;
+        cfg.preferred_ide = ide;
+        save_config(&state.config_dir, &cfg)?;
+    }
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+fn set_hide_on_blur(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<SettingsSnapshot, String> {
+    {
+        let mut cfg = state
+            .config
+            .write()
+            .map_err(|_| "配置锁写入失败".to_string())?;
+        cfg.hide_on_blur = enabled;
+        save_config(&state.config_dir, &cfg)?;
+    }
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+fn set_launch_at_startup(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<SettingsSnapshot, String> {
+    set_windows_launch_at_startup(enabled)?;
+    {
+        let mut cfg = state
+            .config
+            .write()
+            .map_err(|_| "配置锁写入失败".to_string())?;
+        cfg.launch_at_startup = enabled;
+        save_config(&state.config_dir, &cfg)?;
+    }
     build_snapshot(&state)
 }
 
@@ -315,27 +526,21 @@ fn clear_frecency_history(state: State<'_, AppState>) -> Result<SettingsSnapshot
 }
 
 #[tauri::command]
-fn pick_directory() -> Result<Option<String>, String> {
-    let script = concat!(
-        "Add-Type -AssemblyName System.Windows.Forms; ",
-        "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; ",
-        "$dlg.Description = '选择要加入 nasus-find 索引的目录'; ",
-        "$dlg.ShowNewFolderButton = $false; ",
-        "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ",
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
-        "Write-Output $dlg.SelectedPath }"
-    );
-    let output = Command::new("powershell.exe")
-        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script])
-        .output()
-        .map_err(|e| format!("打开目录选择框失败：{e}"))?;
-
-    let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if selected.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(selected))
+fn pick_directory(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.dialog_open.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(false);
     }
+
+    let result = open_folder_picker_dialog();
+
+    state.last_shown_ms.store(now_epoch_ms(), Ordering::SeqCst);
+    state.dialog_open.store(false, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_focus();
+    }
+    result
 }
 
 #[tauri::command]
@@ -357,7 +562,8 @@ fn hide_window(app: AppHandle) {
 #[tauri::command]
 fn rebuild_index(app: AppHandle, state: State<'_, AppState>) {
     if let Ok(cfg) = state.config.read() {
-        start_background_indexing(app, Arc::clone(&state.engine), cfg.clone());
+        let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
+        start_background_indexing(app, Arc::clone(&state.engine), cfg.clone(), stop);
     }
 }
 
@@ -386,14 +592,14 @@ fn execute_action(
             .unwrap_or_else(|| target.clone())
     };
 
+    let preferred_ide = state
+        .config
+        .read()
+        .map(|g| g.preferred_ide)
+        .unwrap_or(PreferredIde::Auto);
+
     match action.as_str() {
-        "open" => {
-            Command::new("cmd")
-                .args(["/C", "start", "", &path])
-                .spawn()
-                .map_err(|e| format!("打开目标失败：{e}"))?;
-            Ok("已使用系统默认程序打开".to_string())
-        }
+        "open" => open_with_system_default(&path),
         "reveal" => {
             let arg = format!("/select,{path}");
             Command::new("explorer.exe")
@@ -402,44 +608,8 @@ fn execute_action(
                 .map_err(|e| format!("定位资源管理器失败：{e}"))?;
             Ok("已在资源管理器中定位".to_string())
         }
-        "terminal" => {
-            let dir_str = target_dir.to_string_lossy().into_owned();
-            if Command::new("wt.exe").args(["-d", &dir_str]).spawn().is_ok() {
-                Ok("已在 Windows Terminal 打开目录".to_string())
-            } else {
-                Command::new("powershell.exe")
-                    .args([
-                        "-NoExit",
-                        "-Command",
-                        &format!("Set-Location -LiteralPath '{}'", dir_str.replace('\'', "''")),
-                    ])
-                    .spawn()
-                    .map_err(|e| format!("启动终端失败：{e}"))?;
-                Ok("已在 PowerShell 打开目录".to_string())
-            }
-        }
-        "ide" => {
-            let dir_str = target_dir.to_string_lossy().into_owned();
-            let try_cursor = Command::new("cmd")
-                .args(["/C", "cursor", &path])
-                .spawn()
-                .is_ok();
-            if try_cursor {
-                return Ok("已通过 Cursor 打开".to_string());
-            }
-            let try_code = Command::new("cmd")
-                .args(["/C", "code", &path])
-                .spawn()
-                .is_ok();
-            if try_code {
-                return Ok("已通过 VS Code 打开".to_string());
-            }
-            Command::new("explorer.exe")
-                .arg(&dir_str)
-                .spawn()
-                .map_err(|e| format!("未找到 Cursor/VS Code，回退打开目录失败：{e}"))?;
-            Ok("未检测到 Cursor/VS Code，已打开所在目录".to_string())
-        }
+        "terminal" => open_terminal_at(&target_dir),
+        "ide" => open_in_preferred_ide(&path, &target_dir, preferred_ide),
         "record_copy" => Ok("路径已复制".to_string()),
         _ => Err(format!("不支持的动作类型：{action}")),
     }
@@ -447,6 +617,11 @@ fn execute_action(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Enforce single running desktop instance; if already running, wake it and exit cleanly.
+    let Some(single_instance) = SingleInstanceGuard::acquire_or_wake_existing() else {
+        return;
+    };
+
     let config_dir = default_config_dir();
     let initial_config = load_config(&config_dir);
     let initial_frecency = load_frecency(&config_dir);
@@ -462,13 +637,20 @@ pub fn run() {
         .collect();
     let watcher = attach_watcher(Arc::clone(&engine), &initial_roots);
 
+    let initial_shortcut = initial_config.shortcut.clone();
     let app_state = AppState {
         engine: Arc::clone(&engine),
         config: Arc::new(RwLock::new(initial_config.clone())),
         config_dir,
         watcher: Mutex::new(watcher),
-        active_shortcut: RwLock::new("Alt+Space".to_string()),
+        ntfs_stop: Mutex::new(Arc::new(AtomicBool::new(false))),
+        active_shortcut: RwLock::new(initial_shortcut.clone()),
+        dialog_open: Arc::new(AtomicBool::new(false)),
+        last_shown_ms: Arc::new(AtomicU64::new(now_epoch_ms())),
     };
+
+    let single_instance = Arc::new(single_instance);
+    let wake_guard = Arc::clone(&single_instance);
 
     tauri::Builder::default()
         .manage(app_state)
@@ -484,12 +666,45 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
 
-            // Register global shortcut with automatic fallback if Alt+Space is occupied.
-            let shortcuts = ["Alt+Space", "Ctrl+Shift+Space"];
+            // Wake existing overlay whenever a duplicate launch attempts to start.
+            let wake_handle = handle.clone();
+            wake_guard.spawn_wake_listener(move || {
+                show_overlay(&wake_handle);
+            });
+
+            // Auto-hide floating window on focus loss (when enabled and no native dialog is open).
+            if let Some(main_win) = app.get_webview_window("main") {
+                let win_handle = handle.clone();
+                let win_ref = main_win.clone();
+                main_win.on_window_event(move |event| {
+                    if let WindowEvent::Focused(false) = event {
+                        let state = win_handle.state::<AppState>();
+                        let hide_enabled = state
+                            .config
+                            .read()
+                            .map(|g| g.hide_on_blur)
+                            .unwrap_or(true);
+                        let dialog_busy = state.dialog_open.load(Ordering::Relaxed);
+                        let elapsed = now_epoch_ms()
+                            .saturating_sub(state.last_shown_ms.load(Ordering::Relaxed));
+                        if hide_enabled && !dialog_busy && elapsed > 240 {
+                            let _ = win_ref.hide();
+                        }
+                    }
+                });
+            }
+
+            // Register configured global shortcut with automatic fallback if occupied.
+            let mut candidates = vec![initial_shortcut.clone()];
+            for fallback in ["Alt+Space", "Ctrl+Shift+Space"] {
+                if !candidates.iter().any(|c| c.eq_ignore_ascii_case(fallback)) {
+                    candidates.push(fallback.to_string());
+                }
+            }
             let mut bound = None;
-            for sc in shortcuts {
-                if handle.global_shortcut().register(sc).is_ok() {
-                    bound = Some(sc.to_string());
+            for sc in &candidates {
+                if handle.global_shortcut().register(sc.as_str()).is_ok() {
+                    bound = Some(sc.clone());
                     break;
                 }
             }
@@ -517,10 +732,12 @@ pub fn run() {
                         let state = app.state::<AppState>();
                         let cfg_opt = state.config.read().ok().map(|g| g.clone());
                         if let Some(cfg) = cfg_opt {
+                            let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
                             start_background_indexing(
                                 app.clone(),
                                 Arc::clone(&state.engine),
                                 cfg,
+                                stop,
                             );
                         }
                     }
@@ -543,9 +760,10 @@ pub fn run() {
             }
             let _tray = tray_builder.build(app)?;
 
-            // Trigger initial zero-UAC workspace & AI session indexing asynchronously.
+            // Trigger initial workspace or NTFS full-disk indexing asynchronously.
             let state = app.state::<AppState>();
-            start_background_indexing(handle, Arc::clone(&state.engine), initial_config);
+            let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
+            start_background_indexing(handle, Arc::clone(&state.engine), initial_config, stop);
 
             Ok(())
         })
@@ -558,6 +776,13 @@ pub fn run() {
             remove_scan_root,
             reset_scan_roots,
             set_ai_sessions_enabled,
+            set_index_mode,
+            get_ntfs_service_status,
+            install_ntfs_service,
+            set_shortcut,
+            set_preferred_ide,
+            set_hide_on_blur,
+            set_launch_at_startup,
             clear_frecency_history,
             pick_directory,
             get_active_shortcut,

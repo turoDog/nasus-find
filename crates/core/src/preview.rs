@@ -3,9 +3,11 @@ use std::io::Read;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use crate::model::{ItemKind, PreviewPayload};
+use crate::model::{DirPreviewEntry, ItemKind, PreviewPayload};
 
 pub const DEFAULT_PREVIEW_BYTES: usize = 64 * 1024;
+pub const MAX_IMAGE_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DIR_PREVIEW_ENTRIES: usize = 80;
 
 pub fn detect_language(path: &Path) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
@@ -31,6 +33,50 @@ pub fn detect_language(path: &Path) -> Option<String> {
     Some(lang.to_string())
 }
 
+pub fn detect_image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+/// Zero-dependency RFC 4648 base64 encoder for inline `data:image/...;base64,...` previews.
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        out.push(TABLE[(n & 63) as usize] as char);
+        i += 3;
+    }
+    let rem = bytes.len() - i;
+    if rem == 1 {
+        let n = (bytes[i] as u32) << 16;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
 fn empty_preview(path: String, kind: ItemKind, size_bytes: u64, modified_secs: u64) -> PreviewPayload {
     PreviewPayload {
         path,
@@ -45,6 +91,8 @@ fn empty_preview(path: String, kind: ItemKind, size_bytes: u64, modified_secs: u
         messages: None,
         tool_source: None,
         workspace_dir: None,
+        image_data_url: None,
+        dir_entries: None,
     }
 }
 
@@ -73,36 +121,88 @@ pub fn read_preview(path: &Path, max_bytes: usize) -> PreviewPayload {
         } else {
             ItemKind::Directory
         };
-        let mut lines = Vec::new();
+        let mut entries_list: Vec<DirPreviewEntry> = Vec::new();
         let mut truncated = false;
         if let Ok(entries) = std::fs::read_dir(path) {
-            for (idx, item) in entries.flatten().enumerate() {
-                if idx >= 40 {
+            for item in entries.flatten() {
+                if entries_list.len() >= MAX_DIR_PREVIEW_ENTRIES {
                     truncated = true;
                     break;
                 }
+                let child_path = item.path();
                 let name = item.file_name().to_string_lossy().into_owned();
                 let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                if is_dir {
-                    lines.push(format!("[DIR]  {name}/"));
+                let size_bytes = if is_dir {
+                    0
                 } else {
-                    lines.push(format!("[FILE] {name}"));
-                }
+                    item.metadata().map(|m| m.len()).unwrap_or(0)
+                };
+                let ext = if is_dir {
+                    None
+                } else {
+                    child_path
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_lowercase())
+                };
+                entries_list.push(DirPreviewEntry {
+                    name,
+                    path: child_path.to_string_lossy().into_owned(),
+                    is_dir,
+                    size_bytes,
+                    ext,
+                });
             }
-            lines.sort();
+            entries_list.sort_by(|a, b| {
+                b.is_dir
+                    .cmp(&a.is_dir)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
         }
+
+        let plain_lines: Vec<String> = entries_list
+            .iter()
+            .map(|e| {
+                if e.is_dir {
+                    format!("[DIR]  {}/", e.name)
+                } else {
+                    format!("[FILE] {}", e.name)
+                }
+            })
+            .collect();
+
         let mut p = empty_preview(path_str, kind, 0, modified_secs);
-        p.content = Some(if lines.is_empty() {
+        p.content = Some(if plain_lines.is_empty() {
             "（空目录）".to_string()
         } else {
-            lines.join("\n")
+            plain_lines.join("\n")
         });
+        p.dir_entries = Some(entries_list);
         p.language = Some("directory".to_string());
         p.truncated = truncated;
         return p;
     }
 
     let size_bytes = meta.len();
+
+    // Direct safe base64 image preview (bounded at 4 MB; SVGs rendered via sandboxed <img> data URL).
+    if let Some(mime) = detect_image_mime(path) {
+        if size_bytes > 0 && size_bytes <= MAX_IMAGE_PREVIEW_BYTES {
+            if let Ok(raw) = std::fs::read(path) {
+                let b64 = encode_base64(&raw);
+                let mut p = empty_preview(path_str, ItemKind::File, size_bytes, modified_secs);
+                p.language = Some("image".to_string());
+                p.image_data_url = Some(format!("data:{mime};base64,{b64}"));
+                return p;
+            }
+        } else if size_bytes > MAX_IMAGE_PREVIEW_BYTES {
+            let mut p = empty_preview(path_str, ItemKind::File, size_bytes, modified_secs);
+            p.language = Some("image".to_string());
+            p.binary = true;
+            p.truncated = true;
+            return p;
+        }
+    }
+
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(err) => {
