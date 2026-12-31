@@ -44,8 +44,8 @@ An open-source, ultra-fast local search workbench for Windows developers and AI 
 
 **Direct Download (Recommended)**: Grab the latest release from [GitHub Releases](https://github.com/turoDog/nasus-find/releases):
 
-- `nasus-find_0.2.0_x64-setup.exe` (NSIS installer, ready out of the box in zero-UAC workspace mode)
-- `nasus-find_0.2.0_x64_en-US.msi` (standard Windows Installer MSI package)
+- `nasus-find_0.2.1_x64-setup.exe` (NSIS installer, ready out of the box in zero-UAC workspace mode)
+- `nasus-find_0.2.1_x64_en-US.msi` (standard Windows Installer MSI package)
 - To unlock full-disk NTFS search across millions of files, optionally download `nasus-find-ntfs.exe`, place it next to `nasus-find.exe`, and click "Install Full-Disk Service" in Settings.
 
 **Develop & Build from Source**: Requires Windows 10/11, Rust (`rustc` / `cargo`), Visual Studio C++ Build Tools, Node.js (verified on v26+), and WebView2 Runtime (built into Windows 11).

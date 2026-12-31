@@ -44,8 +44,8 @@ Windows 開発者と AI ヘビーユーザー向けのオープンソース超�
 
 **直接インストール（推奨）**：[GitHub Releases](https://github.com/turoDog/nasus-find/releases) からインストーラーをダウンロードしてください：
 
-- `nasus-find_0.2.0_x64-setup.exe`（NSIS インストーラー、UAC 不要のワークスペースモードですぐに利用可能）
-- `nasus-find_0.2.0_x64_en-US.msi`（Windows 標準 MSI インストーラー）
+- `nasus-find_0.2.1_x64-setup.exe`（NSIS インストーラー、UAC 不要のワークスペースモードですぐに利用可能）
+- `nasus-find_0.2.1_x64_en-US.msi`（Windows 標準 MSI インストーラー）
 - フルディスク NTFS 秒速検索を使う場合は、オプションの `nasus-find-ntfs.exe` を同じフォルダに配置し、設定画面から「全ディスクサービスをインストール」をクリックしてください。
 
 **ソースからの開発・ビルド**：Windows 10/11、Rust（`rustc` / `cargo`）、Visual Studio C++ Build Tools、Node.js（v26+ で検証済み）、WebView2 Runtime（Windows 11 標準搭載）が必要です。

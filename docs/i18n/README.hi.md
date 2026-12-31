@@ -44,8 +44,8 @@ Windows डेवलपर्स और AI पावर यूज़र्स �
 
 **सीधा डाउनलोड (अनुशंसित)**: [GitHub Releases](https://github.com/turoDog/nasus-find/releases) से नवीनतम इंस्टॉलर डाउनलोड करें:
 
-- `nasus-find_0.2.0_x64-setup.exe` (NSIS इंस्टॉलर, बिना UAC के वर्कस्पेस मोड में तुरंत तैयार)
-- `nasus-find_0.2.0_x64_en-US.msi` (मानक Windows Installer MSI पैकेज)
+- `nasus-find_0.2.1_x64-setup.exe` (NSIS इंस्टॉलर, बिना UAC के वर्कस्पेस मोड में तुरंत तैयार)
+- `nasus-find_0.2.1_x64_en-US.msi` (मानक Windows Installer MSI पैकेज)
 - पूरे डिस्क पर NTFS सर्च चालू करने के लिए वैकल्पिक `nasus-find-ntfs.exe` को मुख्य प्रोग्राम के साथ उसी फ़ोल्डर में रखें और सेटिंग्स में «फुल-डिस्क सेवा इंस्टॉल करें» पर क्लिक करें।
 
 **सोर्स से विकास और बिल्ड**: इसके लिए Windows 10/11, Rust (`rustc` / `cargo`), Visual Studio C++ Build Tools, Node.js (v26+ पर सत्यापित) और WebView2 Runtime (Windows 11 में पहले से मौजूद) आवश्यक हैं।

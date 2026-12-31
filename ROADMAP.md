@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-已完成全栈 4 方向性能优化（Rust 检索引擎与 NTFS 热路径、桌面端异步 IPC 与监听防抖、前端记忆化与后台零能耗动效、Release 与前端分包瘦身）并实机验证通过；`v0.2.0` 标签已推送待上传安装包至 GitHub Releases（或按需顺延至下一小版本一并打包发布）
+已完成 `v0.2.1` 版本升级与 Windows 完整发布打包（含全栈 4 方向性能优化、任务栏常显固定、顶栏最大化 / 还原与全局热键秒呼增强），全工作区测试、Clippy 与实机窗口冒烟验收通过；待推送至 `origin/main`、打 `v0.2.1` 标签并将安装包上传至 GitHub Releases
 
 ## 进行中
 
@@ -12,7 +12,7 @@
 
 ## 待办
 
-- 将 `v0.2.0` 发布安装包与 `SHA256SUMS.txt` 上传至 GitHub Releases
+- 推送 `main` 并打 `v0.2.1` 标签，将 `v0.2.1` 发布安装包与 `SHA256SUMS.txt` 上传至 GitHub Releases
 - NTFS 真机提权联调：按需在设置页点击「安装全盘服务」验证管理员权限下真实 NTFS 卷 MFT 扫描与 USN 实时同步
 
 ## 阻塞与待确认
@@ -20,6 +20,8 @@
 - 无
 
 ## 最近完成
+
+- 2027-01-01 01:55：完成任务栏固定显示、顶栏最大化 / 还原与全局热键秒呼增强（`d29f9e3`），并升级版本号至 `v0.2.1` 同步更新 `Cargo.toml`、`Cargo.lock`、`package.json`、`package-lock.json`、`src-tauri/tauri.conf.json` 与 9 份 README 的安装包引用；产出 `v0.2.1` NSIS 安装包（`nasus-find_0.2.1_x64-setup.exe`，3.90 MB）、MSI 安装包（`nasus-find_0.2.1_x64_en-US.msi`，5.69 MB）、免安装主程序（`nasus-find.exe`，16.08 MB）、独立全盘服务（`nasus-find-ntfs.exe`，312.5 KB）及 `target/release/bundle/SHA256SUMS.txt`
 
 - 2027-01-01 00:27：完成全栈 4 方向性能优化 -- Rust 侧新增常驻预热并行线程池 `ScanPool`、栈内联 `TopKName`、ASCII 子序列单次前置剪枝、分支条件预排序单趟扫描、非 ASCII 快筛、零克隆 `frecency_arc`、重叠根目录剪枝、AI 会话流式预筛解析、Tantivy 流式分词与 Top-K 后置摘要生成及 `UsnVolumePoller` 常驻卷句柄复用；桌面壳将核心 IPC 全量迁入 `async fn` + `spawn_blocking`、新增工作区 180 ms 批量防抖与噪声目录跳过监听并补齐 `overlay-hidden` 事件；前端实现列表/预览/高亮记忆化、检索竞态防抖、45 ms / 20 条预览 LRU 缓存、隐藏窗口暂停 `DynamicBackground` rAF（后台 0% CPU）、雪花/流星/萤火离屏 Canvas 光晕 Sprite 缓存与 `SettingsPanel`/`SyntaxHelpModal` `React.lazy` 按需分包；`Cargo.toml` 启用 `[profile.release]`（`opt-level = 3`、`lto = "thin"`、`codegen-units = 1`、`strip = true`）
 
@@ -46,6 +48,8 @@
 - 2026-12-27 00:50：完成项目目录初始化、Git 仓库建立（`main` 分支）与根文档（`.gitignore`、`AGENTS.md`、`README.md`、`ROADMAP.md`、`docs/architecture.md`）落盘
 
 ## 最近验证
+
+- 2027-01-01 01:55：`v0.2.1` 发布产物与全工作区回归验收，`cargo test --workspace`（16/16 全绿，1 项百万级压测按预期 ignored）、`cargo clippy --workspace --all-targets -- -D warnings`（全 3 crate 零警告）、`npm.cmd run tauri build` 与 `cargo build -p nasus-find-ntfs --release` 全量构建通过（核验 `FileVersion=0.2.1` 与 PE `Subsystem=2` 纯 GUI 无控制台）；无头 Edge 1.25x DPI 实渲染 940×600 与 1440×860 顶栏最大化按钮核验通过；独立发布版 `nasus-find.exe` 隔离 `APPDATA` 实机冒烟通过（`alive=True`、`title=nasus-find`、`ftsOk=True`、`hasMaxBox=True`、`isToolWin=False`、最大化自动取消置顶 / 还原自动恢复置顶及单实例唤醒保持最大化），`nasus-find-ntfs.exe --help` 正常输出；注：尚未推送远程或打 `v0.2.1` 标签
 
 - 2027-01-01 00:27：全栈性能优化全量工程、压测与实机验收，`cargo test --workspace`（16/16 全绿，含新增 3 项跳过目录过滤、重叠根目录剪枝与 4 万节点并行 `ScanPool` 定向测试）、`cargo clippy --workspace --all-targets -- -D warnings`（全 3 crate 零警告）、`npm.cmd run build`（首屏主包由 368.02 kB 降至 345.35 kB，拆出 `SettingsPanel` 27.41 kB 与 `SyntaxHelpModal` 2.56 kB）与 `cargo build -p nasus-find` 通过；102 万节点 `--release` 同机压测常驻内存保持 60.90 MB 零增长，算法优化后 `exact_ascii` 2.56--2.88 ms、`camel_case` 8.34--10.70 ms（同机提速约 2.5 倍）、`pinyin_initials` 3.11--3.56 ms、`empty_top40` 8.55--10.61 ms、`path_prefix` 16.66--20.79 ms；独立离线版 `cargo build -p nasus-find --release --features custom-protocol`（16.07 MB，PE Subsystem=2，内嵌 `dist/`）及 `nasus-find-ntfs.exe`（313.0 KB）经无头 Edge 1.25x DPI 4 场景截图核验（0 报错）与用户实机试用通过；注：尚未重打新版本 NSIS / MSI 安装包
 
