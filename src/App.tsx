@@ -118,11 +118,16 @@ function extractFilterChips(query: string): FilterChip[] {
       isHomePath ||
       negated ||
       lower === "noext:" ||
-      /^(ext|kind|size|dm|in|regex|file|folder|d):/i.test(lower);
+      /^(fts:ai:|fts:doc:|fts:docs:|ext:|kind:|size:|dm:|in:|regex:|file:|folder:|d:)/i.test(
+        lower
+      );
 
     if (isStructured) {
       let label = tok;
-      if (lower.startsWith("ext:")) label = `后缀 ${body.slice(4)}`;
+      if (lower.startsWith("fts:ai:")) label = "仅 AI 对话";
+      else if (lower.startsWith("fts:doc:") || lower.startsWith("fts:docs:"))
+        label = "仅知识库";
+      else if (lower.startsWith("ext:")) label = `后缀 ${body.slice(4)}`;
       else if (lower.startsWith("kind:")) label = `类别 ${body.slice(5)}`;
       else if (lower.startsWith("size:")) label = `大小 ${body.slice(5)}`;
       else if (lower.startsWith("dm:")) label = `日期 ${body.slice(3)}`;
@@ -155,6 +160,7 @@ const SCOPE_TABS = [
   { id: "file", label: "文件", prefix: "f:" },
   { id: "project", label: "仓库", prefix: "p:" },
   { id: "ai", label: "AI 会话", prefix: "ai:" },
+  { id: "fts", label: "正文", prefix: "fts:" },
 ];
 
 function getInitialTheme(): ThemeMode {
@@ -427,6 +433,9 @@ export default function App() {
     }
   }, [selectedIndex]);
 
+  const previewQuery =
+    selectedItem?.kind === "ai_session" ? query : "";
+
   useEffect(() => {
     if (!selectedItem) {
       setPreview(null);
@@ -435,7 +444,7 @@ export default function App() {
 
     let cancelled = false;
     setPreviewLoading(true);
-    void getPreview(selectedItem.path, selectedItem.kind)
+    void getPreview(selectedItem.path, selectedItem.kind, previewQuery)
       .then((payload) => {
         if (!cancelled) {
           setPreview(payload);
@@ -450,7 +459,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedItem]);
+  }, [selectedItem, previewQuery]);
 
   const copyArbitraryText = useCallback(
     (text: string, label: string) => {
@@ -535,7 +544,10 @@ export default function App() {
 
   const applyFilterPrefix = useCallback(
     (prefix: string) => {
-      const cleaned = query.replace(/^(f:|file:|p:|ai:|d:|folder:)\s*/i, "");
+      const cleaned = query.replace(
+        /^(fts:ai:|fts:doc:|fts:docs:|fts:|content:|f:|file:|p:|ai:|d:|folder:)\s*/i,
+        ""
+      );
       const next = prefix ? `${prefix} ${cleaned}`.trimStart() : cleaned;
       setQuery(next);
       setSelectedIndex(0);
@@ -546,6 +558,7 @@ export default function App() {
 
   const activePrefix = useMemo(() => {
     const lower = query.trimStart().toLowerCase();
+    if (lower.startsWith("fts:") || lower.startsWith("content:")) return "fts:";
     if (lower.startsWith("f:") || lower.startsWith("file:")) return "f:";
     if (lower.startsWith("p:")) return "p:";
     if (lower.startsWith("ai:")) return "ai:";
@@ -965,7 +978,7 @@ export default function App() {
               setHistoryCursor(-1);
             }}
             onPaste={handleInputPaste}
-            placeholder="搜索文件、拼音、驼峰或语法（如 ext:rs;ts、!node_modules、dm:today，按 Ctrl+/ 看速查）"
+            placeholder="搜索文件、拼音、驼峰或语法（如 fts:分布式锁、ext:rs;ts、!node_modules，按 Ctrl+/ 看速查）"
             aria-label="搜索本地文件、仓库或 AI 会话"
             className="search-input w-full bg-transparent text-[18px] tracking-[-0.01em] focus:outline-none"
             style={{ color: "var(--text-primary)" }}
@@ -1212,17 +1225,23 @@ export default function App() {
                 className="text-[14px] font-medium"
                 style={{ color: "var(--text-primary)" }}
               >
-                {stats?.indexing
-                  ? "正在建立工作区索引..."
-                  : activePrefix === "ai:"
-                    ? "未找到匹配的本地 AI 会话记录"
-                    : "没有匹配的文件或仓库"}
+                {stats?.indexing || (activePrefix === "fts:" && stats?.ftsIndexing)
+                  ? activePrefix === "fts:"
+                    ? "正在构建全文正文索引..."
+                    : "正在建立工作区索引..."
+                  : activePrefix === "fts:"
+                    ? "未找到匹配的正文内容"
+                    : activePrefix === "ai:"
+                      ? "未找到匹配的本地 AI 会话记录"
+                      : "没有匹配的文件或仓库"}
               </p>
               <p
                 className="mt-1.5 text-[13px]"
                 style={{ color: "var(--text-muted)" }}
               >
-                支持拼音首字母、驼峰缩写，或输入 p: / ext: 精准筛选
+                {activePrefix === "fts:"
+                  ? "支持检索 AI 长对话与知识库文档正文，可在设置 (Ctrl+,) 中添加知识库目录"
+                  : "支持拼音首字母、驼峰缩写，或输入 fts: / p: / ext: 精准筛选"}
               </p>
             </div>
           ) : (
@@ -1289,6 +1308,29 @@ export default function App() {
                         <span className="shrink-0">·</span>
                         <span className="shrink-0">{item.matchReason}</span>
                       </div>
+                      {item.snippet && item.snippet.length > 0 && (
+                        <p
+                          className="mt-1 text-[12.5px] leading-[18px] line-clamp-2"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          {item.snippet.map((part, sIdx) =>
+                            part.hit ? (
+                              <mark
+                                key={sIdx}
+                                className="rounded px-0.5 font-semibold"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                {part.text}
+                              </mark>
+                            ) : (
+                              <span key={sIdx}>{part.text}</span>
+                            )
+                          )}
+                        </p>
+                      )}
                     </div>
                   </button>
                 );
@@ -1519,6 +1561,7 @@ export default function App() {
                     messages={preview.messages}
                     toolSource={preview.toolSource}
                     truncated={preview.truncated}
+                    highlightQuery={query}
                     onCopyText={copyArbitraryText}
                   />
                 ) : preview?.imageDataUrl ? (
@@ -1657,6 +1700,14 @@ export default function App() {
                 : `已索引 ${stats.totalEntries.toLocaleString()} 项${
                     stats.sessionCount > 0
                       ? ` (${stats.sessionCount} 会话)`
+                      : ""
+                  }${
+                    stats.ftsEnabled
+                      ? stats.ftsIndexing
+                        ? " · 正文同步中..."
+                        : stats.ftsDocCount > 0
+                          ? ` · 正文 ${stats.ftsDocCount} 篇`
+                          : ""
                       : ""
                   } · ${stats.lastIndexedMs} ms`}
             </span>

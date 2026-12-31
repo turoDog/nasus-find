@@ -10,10 +10,31 @@ use crate::model::{AiMessage, IndexedEntry, ItemKind, PreviewPayload};
 
 const MAX_SCAN_FILE_BYTES: u64 = 512 * 1024;
 const MAX_PREVIEW_FILE_BYTES: u64 = 1024 * 1024;
+pub const MAX_FTS_SESSION_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_FTS_BODY_CHARS: usize = 200_000;
 const MAX_EXCERPT_CHARS: usize = 2000;
 const MAX_TITLE_CHARS: usize = 72;
 const MAX_PREVIEW_MESSAGES: usize = 60;
 const MAX_MESSAGE_CHARS: usize = 4000;
+
+#[derive(Debug, Clone)]
+pub struct AiSessionCandidate {
+    pub path: PathBuf,
+    pub tool: SessionTool,
+    pub size_bytes: u64,
+    pub modified_secs: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiSessionFullDoc {
+    pub path: PathBuf,
+    pub title: String,
+    pub tool_source: String,
+    pub workspace_dir: Option<String>,
+    pub body: String,
+    pub size_bytes: u64,
+    pub modified_secs: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionTool {
@@ -295,8 +316,11 @@ fn collect_jsonl_recursive(dir: &Path, depth: usize, max_depth: usize, out: &mut
     }
 }
 
-pub fn scan_ai_sessions_in_home(home: &Path, max_sessions: usize) -> Vec<IndexedEntry> {
-    let mut candidates: Vec<(PathBuf, SessionTool, u64, u64)> = Vec::new();
+pub fn collect_ai_session_candidates_in_home(
+    home: &Path,
+    max_sessions: usize,
+) -> Vec<AiSessionCandidate> {
+    let mut candidates: Vec<AiSessionCandidate> = Vec::new();
 
     // 1. Antigravity / Gemini CLI transcripts (strictly read-only)
     for rel in [
@@ -315,12 +339,12 @@ pub fn scan_ai_sessions_in_home(home: &Path, max_sessions: usize) -> Vec<Indexed
                     .join("logs")
                     .join("transcript.jsonl");
                 if let Ok(meta) = std::fs::metadata(&tr) {
-                    candidates.push((
-                        tr,
-                        SessionTool::Antigravity,
-                        meta.len(),
-                        modified_unix_secs(&meta),
-                    ));
+                    candidates.push(AiSessionCandidate {
+                        path: tr,
+                        tool: SessionTool::Antigravity,
+                        size_bytes: meta.len(),
+                        modified_secs: modified_unix_secs(&meta),
+                    });
                 }
             }
         }
@@ -333,7 +357,12 @@ pub fn scan_ai_sessions_in_home(home: &Path, max_sessions: usize) -> Vec<Indexed
         collect_jsonl_recursive(&dir, 0, 4, &mut files);
         for f in files {
             if let Ok(meta) = std::fs::metadata(&f) {
-                candidates.push((f, SessionTool::Codex, meta.len(), modified_unix_secs(&meta)));
+                candidates.push(AiSessionCandidate {
+                    path: f,
+                    tool: SessionTool::Codex,
+                    size_bytes: meta.len(),
+                    modified_secs: modified_unix_secs(&meta),
+                });
             }
         }
     }
@@ -344,21 +373,73 @@ pub fn scan_ai_sessions_in_home(home: &Path, max_sessions: usize) -> Vec<Indexed
     collect_jsonl_recursive(&claude_projects, 0, 3, &mut claude_files);
     for f in claude_files {
         if let Ok(meta) = std::fs::metadata(&f) {
-            candidates.push((
-                f,
-                SessionTool::ClaudeCode,
-                meta.len(),
-                modified_unix_secs(&meta),
-            ));
+            candidates.push(AiSessionCandidate {
+                path: f,
+                tool: SessionTool::ClaudeCode,
+                size_bytes: meta.len(),
+                modified_secs: modified_unix_secs(&meta),
+            });
         }
     }
 
     // Newest sessions first so bounded caps always keep recent work
-    candidates.sort_unstable_by_key(|a| std::cmp::Reverse(a.3));
+    candidates.sort_unstable_by_key(|a| std::cmp::Reverse(a.modified_secs));
+    candidates.truncate(max_sessions);
+    candidates
+}
 
-    let mut entries = Vec::with_capacity(candidates.len().min(max_sessions));
-    for (path, tool, size_bytes, modified_secs) in candidates.into_iter().take(max_sessions) {
-        let Some(parsed) = parse_session_file(&path, tool, MAX_SCAN_FILE_BYTES) else {
+pub fn collect_default_ai_session_candidates(max_sessions: usize) -> Vec<AiSessionCandidate> {
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+    else {
+        return Vec::new();
+    };
+    collect_ai_session_candidates_in_home(&home, max_sessions)
+}
+
+/// Strictly read-only full transcript extraction for MVP 2 full-text indexing (up to 4 MB/session).
+pub fn read_ai_session_full_doc(candidate: &AiSessionCandidate) -> Option<AiSessionFullDoc> {
+    let parsed = parse_session_file(&candidate.path, candidate.tool, MAX_FTS_SESSION_BYTES)?;
+    let title = parsed.title.unwrap_or_else(|| "AI 会话".to_string());
+
+    let mut body = String::new();
+    let mut char_count = 0usize;
+    for msg in &parsed.messages {
+        if char_count >= MAX_FTS_BODY_CHARS {
+            break;
+        }
+        if !body.is_empty() {
+            body.push('\n');
+            char_count += 1;
+        }
+        let remain = MAX_FTS_BODY_CHARS.saturating_sub(char_count);
+        let chunk = if msg.content.chars().count() > remain {
+            truncate_chars(&msg.content, remain)
+        } else {
+            msg.content.clone()
+        };
+        char_count += chunk.chars().count();
+        body.push_str(&chunk);
+    }
+
+    Some(AiSessionFullDoc {
+        path: candidate.path.clone(),
+        title,
+        tool_source: candidate.tool.label().to_string(),
+        workspace_dir: parsed.workspace_dir,
+        body,
+        size_bytes: candidate.size_bytes,
+        modified_secs: candidate.modified_secs,
+    })
+}
+
+pub fn scan_ai_sessions_in_home(home: &Path, max_sessions: usize) -> Vec<IndexedEntry> {
+    let candidates = collect_ai_session_candidates_in_home(home, max_sessions);
+
+    let mut entries = Vec::with_capacity(candidates.len());
+    for cand in candidates {
+        let Some(parsed) = parse_session_file(&cand.path, cand.tool, MAX_SCAN_FILE_BYTES) else {
             continue;
         };
 
@@ -376,13 +457,13 @@ pub fn scan_ai_sessions_in_home(home: &Path, max_sessions: usize) -> Vec<Indexed
 
         let title = parsed.title.unwrap_or_else(|| "AI 会话".to_string());
         entries.push(build_ai_session_entry(
-            &path,
+            &cand.path,
             title,
-            tool.label().to_string(),
+            cand.tool.label().to_string(),
             parsed.workspace_dir,
             excerpt,
-            size_bytes,
-            modified_secs,
+            cand.size_bytes,
+            cand.modified_secs,
         ));
     }
 
@@ -399,7 +480,46 @@ pub fn scan_default_ai_sessions(max_sessions: usize) -> Vec<IndexedEntry> {
     scan_ai_sessions_in_home(&home, max_sessions)
 }
 
+fn extract_preview_highlight_terms(raw_query: &str) -> Vec<String> {
+    raw_query
+        .split(|c: char| c.is_whitespace() || c == '|')
+        .filter_map(|raw| {
+            let trimmed = raw.trim().trim_matches('"');
+            if trimmed.is_empty() || trimmed.starts_with('!') {
+                return None;
+            }
+            let lower = trimmed.to_lowercase();
+            let stripped = lower
+                .strip_prefix("fts:ai:")
+                .or_else(|| lower.strip_prefix("fts:doc:"))
+                .or_else(|| lower.strip_prefix("fts:"))
+                .or_else(|| lower.strip_prefix("content:"))
+                .or_else(|| lower.strip_prefix("ai:"))
+                .unwrap_or(&lower);
+            if stripped.is_empty()
+                || stripped.starts_with("ext:")
+                || stripped.starts_with("kind:")
+                || stripped.starts_with("size:")
+                || stripped.starts_with("dm:")
+                || stripped.starts_with("in:")
+                || stripped.starts_with("regex:")
+                || stripped == "noext:"
+            {
+                return None;
+            }
+            Some(stripped.to_string())
+        })
+        .collect()
+}
+
 pub fn read_session_preview(path: &Path) -> PreviewPayload {
+    read_session_preview_with_query(path, None)
+}
+
+pub fn read_session_preview_with_query(
+    path: &Path,
+    highlight_query: Option<&str>,
+) -> PreviewPayload {
     let path_str = path.to_string_lossy().into_owned();
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
@@ -426,8 +546,16 @@ pub fn read_session_preview(path: &Path) -> PreviewPayload {
     let size_bytes = meta.len();
     let modified_secs = modified_unix_secs(&meta);
     let tool = detect_session_tool(path).unwrap_or(SessionTool::Antigravity);
+    let query_terms = highlight_query
+        .map(extract_preview_highlight_terms)
+        .unwrap_or_default();
+    let max_bytes = if query_terms.is_empty() {
+        MAX_PREVIEW_FILE_BYTES
+    } else {
+        MAX_FTS_SESSION_BYTES
+    };
 
-    let Some(parsed) = parse_session_file(path, tool, MAX_PREVIEW_FILE_BYTES) else {
+    let Some(parsed) = parse_session_file(path, tool, max_bytes) else {
         return PreviewPayload {
             path: path_str,
             kind: ItemKind::AiSession,
@@ -447,11 +575,35 @@ pub fn read_session_preview(path: &Path) -> PreviewPayload {
     };
 
     let total_msgs = parsed.messages.len();
-    let skip = total_msgs.saturating_sub(MAX_PREVIEW_MESSAGES);
+    let default_skip = total_msgs.saturating_sub(MAX_PREVIEW_MESSAGES);
+    let skip = if !query_terms.is_empty() && total_msgs > MAX_PREVIEW_MESSAGES {
+        // Locate the first message matching all (or any) query terms so deep hits are always visible.
+        let hit_idx = parsed
+            .messages
+            .iter()
+            .position(|m| {
+                let low = m.content.to_lowercase();
+                query_terms.iter().all(|t| low.contains(t))
+            })
+            .or_else(|| {
+                parsed.messages.iter().position(|m| {
+                    let low = m.content.to_lowercase();
+                    query_terms.iter().any(|t| low.contains(t))
+                })
+            });
+        match hit_idx {
+            Some(idx) if idx < default_skip => idx.saturating_sub(12),
+            _ => default_skip,
+        }
+    } else {
+        default_skip
+    };
+
     let messages: Vec<AiMessage> = parsed
         .messages
         .into_iter()
         .skip(skip)
+        .take(MAX_PREVIEW_MESSAGES)
         .map(|m| AiMessage {
             role: m.role,
             content: truncate_chars(&m.content, MAX_MESSAGE_CHARS),
@@ -473,7 +625,7 @@ pub fn read_session_preview(path: &Path) -> PreviewPayload {
         kind: ItemKind::AiSession,
         content: Some(plain_summary),
         language: Some("ai_session".to_string()),
-        truncated: parsed.truncated || skip > 0,
+        truncated: parsed.truncated || total_msgs > MAX_PREVIEW_MESSAGES,
         binary: false,
         size_bytes,
         modified_secs,

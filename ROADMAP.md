@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-MVP 1.5 核心架构与桌面端 / 预览打磨（第 3、2、1 项设计完善）已全部完成并验收，待阶段提交与开源首发打包
+MVP 2 全文正文检索（`tantivy 0.27` + 零词典 CJK Bigram + AI 长对话与知识目录增量同步 + `fts:` 高亮片段）已完成并验收，待按需打包发布 NSIS / MSI 安装包
 
 ## 进行中
 
@@ -12,15 +12,16 @@ MVP 1.5 核心架构与桌面端 / 预览打磨（第 3、2、1 项设计完善�
 
 ## 待办
 
-- 开源发布打包：用 `npm.cmd run tauri build` 打出 NSIS / MSI 安装包并视需要发布 GitHub Release
+- 开源发布打包：用 `npm.cmd run tauri build` 打出含 MVP 2 的 NSIS / MSI 安装包并视需要发布 GitHub Release
 - NTFS 真机提权联调：按需在设置页点击「安装全盘服务」验证管理员权限下真实 NTFS 卷 MFT 扫描与 USN 实时同步
-- MVP 2：接入 `tantivy` 支持 AI 对话正文与指定知识目录全文检索
 
 ## 阻塞与待确认
 
 - 无
 
 ## 最近完成
+
+- 2026-12-31 03:52：完成 MVP 2 全文正文检索全链路落地，新增 `crates/core/src/fts.rs`（`tantivy 0.27.0` 仅启用纯 Rust `mmap` / `lz4-compression`、零词典 `CjkMixedTokenizer` 混合单字/二元 Bigram 分词、15 MB 单线程 `IndexWriter` 写完即释、`manifest.json` 指纹增量同步与损坏索引自愈），支持只读索引本地 AI 长对话完整正文（上限 4 MB/会话）与指定知识库目录（`knowledge_roots`，单文件上限 2 MB、遵循 `.gitignore` 与 NUL 字节二进制拦截）；扩充 `AppConfig`（`enable_fts` / `knowledge_roots`）、`ParsedQuery`（`fts:` / `fts:ai:` / `fts:doc:` / `content:`）与 `read_session_preview_with_query` 深层命中轮次定位；前端新增顶部「正文」范围标签、结果行结构化高亮片段（零 HTML 注入）、AI 预览关键词高亮、设置页全文索引状态/磁盘占用/知识库管理区与速查浮层示例
 
 - 2026-12-31 02:43：完成桌面端交互与行为细节完善（第 1 项），新增 `src-tauri/src/platform.rs` 实现 Win32 单实例锁与二次启动唤醒、真实 IDE 探测（Cursor / VS Code / IntelliJ IDEA，修复 `cmd /C` 误报与黑框闪烁）、`WindowEvent::Focused(false)` 失焦自动隐藏（含原生弹窗防误触守卫）、动态全局快捷键切换、开机自启（HKCU Run）及完整设置面板配置项
 - 2026-12-31 02:35：完成预览能力与界面质感打磨（第 2 项），升级 `crates/core/src/preview.rs` 支持 4 MB 内图片安全 base64 直出预览（含 SVG 沙箱渲染）与排序目录结构预览；前端新增 `MarkdownPreview.tsx`（渲染 / 源码切换）、`ImagePreview.tsx`、`DirectoryPreview.tsx`（单击钻取 / 双击打开）、可移除复合语法轻标签、`Alt + ↑ / ↓` 搜索历史回溯下拉与记忆式可拖拽左右分栏
@@ -37,6 +38,8 @@ MVP 1.5 核心架构与桌面端 / 预览打磨（第 3、2、1 项设计完善�
 - 2026-12-27 00:50：完成项目目录初始化、Git 仓库建立（`main` 分支）与根文档（`.gitignore`、`AGENTS.md`、`README.md`、`ROADMAP.md`、`docs/architecture.md`）落盘
 
 ## 最近验证
+
+- 2026-12-31 03:52：MVP 2 全量工程与视觉验证，`cargo test --workspace -j 1`（13/13 全绿，含 75 轮超长 AI 对话深层正文与 CJK Bigram 片段高亮、单字/英文检索、来源/后缀/排除词过滤、增量跳过与单文件增删同步、深层对话预览定位及损坏索引目录自愈）、`cargo clippy --workspace --all-targets -j 1 -- -D warnings`（全 3 crate 零警告）、`npm.cmd run build` 零错误、`cargo build -p nasus-find -j 1` 完整链接通过（debug 二进制 24.56 MB）、940×600 无头 Edge 4 场景真实渲染截图验收 0 报错（覆盖浅/深色「正文」标签高亮片段、设置页全文检索配置区与 `Ctrl+/` 速查浮层），以及 `nasus-find.exe` 隔离 `APPDATA` 实机启动 3 秒冒烟通过（`alive=True`、`title=nasus-find`、`ftsCreated=True`）；注：本次未重打 NSIS / MSI 发布安装包，待提交后按需执行 `npm.cmd run tauri build`
 
 - 2026-12-31 02:43：第 3 / 2 / 1 项全量收尾验证，`cargo test -p nasus-find-core -p nasus-find-ntfs -j 1`（11/11 全绿，含图片/目录预览、配置兼容、NTFS 协议快照回放与原始 USN_RECORD_V2 解析）、`cargo clippy --workspace --all-targets -j 1 -- -D warnings`（全 3 crate 零警告）、`npm.cmd run build` 零错误、`cargo build -p nasus-find -p nasus-find-ntfs -j 1` 双端链接通过（`target\debug` 1.77 GB、D 盘可用 13.17 GB）、940×600 无头 Edge 6 场景实机渲染核验 0 报错，以及 `nasus-find.exe` 双开单实例冒烟通过（`p1Alive=True`、`p2SingleInstanceExited=True`、`MainWindowTitle=nasus-find`）；注：NTFS 服务 UAC 注册与 HKCU 开机自启写入未在本轮自动触发，待实机交互验证
 - 2026-12-30 23:54：102 万节点紧凑索引 `--release` 压测，`cargo test -p nasus-find-core --release -j 1 -- --include-ignored --nocapture`（10/10 全绿；建索 473 ms，总内存 60.90 MB，精确文件名 1.92 ms、拼音首字母 3.63 ms、空查询 6.98 ms、目录范围 10.02 ms、驼峰 10.62 ms、无词复合语法 13.31 ms）

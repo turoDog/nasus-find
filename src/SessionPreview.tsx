@@ -1,6 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { renderHighlightedLine } from "./syntax";
+import {
+  extractHighlightTerms,
+  renderHighlightedLine,
+  renderQueryHighlight,
+} from "./syntax";
 import type { AiMessage } from "./types";
 
 interface ContentBlock {
@@ -73,14 +77,20 @@ export function SessionPreview({
   messages,
   toolSource,
   truncated,
+  highlightQuery,
   onCopyText,
 }: {
   messages: AiMessage[];
   toolSource: string | null;
   truncated: boolean;
+  highlightQuery?: string;
   onCopyText: (text: string, label: string) => void;
 }) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const highlightTerms = useMemo(
+    () => (highlightQuery ? extractHighlightTerms(highlightQuery) : []),
+    [highlightQuery]
+  );
 
   const handleCopy = (key: string, text: string, label: string) => {
     onCopyText(text, label);
@@ -152,7 +162,9 @@ export function SessionPreview({
                       className="whitespace-pre-wrap break-words"
                       style={{ color: "var(--text-primary)" }}
                     >
-                      {blk.value}
+                      {highlightTerms.length > 0
+                        ? renderQueryHighlight(blk.value, highlightTerms)
+                        : blk.value}
                     </p>
                   );
                 }

@@ -2,6 +2,11 @@ export type ItemKind = "file" | "directory" | "project" | "ai_session";
 export type IndexMode = "workspace" | "full_disk";
 export type PreferredIde = "auto" | "cursor" | "vscode" | "idea";
 
+export interface SnippetPart {
+  text: string;
+  hit: boolean;
+}
+
 export interface SearchResult {
   id: string;
   name: string;
@@ -15,6 +20,7 @@ export interface SearchResult {
   matchReason: string;
   subtitle: string | null;
   workspaceDir: string | null;
+  snippet?: SnippetPart[] | null;
 }
 
 export interface SearchResponse {
@@ -67,6 +73,10 @@ export interface EngineStats {
   lastIndexedMs: number;
   indexMode: IndexMode;
   ntfsConnected: boolean;
+  ftsEnabled: boolean;
+  ftsDocCount: number;
+  ftsIndexing: boolean;
+  ftsLastIndexedMs: number;
 }
 
 export interface NtfsServiceSnapshot {
@@ -86,6 +96,8 @@ export interface AppConfig {
   preferredIde: PreferredIde;
   hideOnBlur: boolean;
   launchAtStartup: boolean;
+  enableFts: boolean;
+  knowledgeRoots: string[];
 }
 
 export interface SettingsSnapshot {
@@ -93,6 +105,10 @@ export interface SettingsSnapshot {
   configDir: string;
   frecencyCount: number;
   ntfsService: NtfsServiceSnapshot;
+  ftsDocCount: number;
+  ftsIndexDir: string;
+  ftsIndexBytes: number;
+  ftsIndexing: boolean;
 }
 
 export type DeveloperAction = "open" | "reveal" | "terminal" | "ide" | "record_copy";

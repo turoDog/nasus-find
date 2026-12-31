@@ -12,7 +12,7 @@
 ```text
 nasus-find/
 ├── crates/
-│   ├── core/              # 纯 Rust 引擎：紧凑内存索引、零拷贝打分、Named Pipe 二进制协议、安全预览、AI 会话只读解析与持久化
+│   ├── core/              # 纯 Rust 引擎：紧凑内存索引、零拷贝打分、Tantivy CJK 全文引擎、Named Pipe 二进制协议、安全预览、AI 会话只读解析与持久化
 │   └── ntfs-service/      # 独立 Windows Service（nasus-find-ntfs.exe）：只读 NTFS MFT / USN Journal 与 SDDL Named Pipe 推送
 ├── src-tauri/             # Tauri v2 壳：单实例互斥唤醒、失焦隐藏、全局快捷键、真实 IDE 探测、Named Pipe 客户端与 IPC
 └── src/                   # 前端 UI：Vite + React + TS + Tailwind（双外观悬浮窗、富媒体预览、可拖拽分栏与设置面板）
@@ -36,7 +36,14 @@ nasus-find/
 - **工作区加权防淹没**：全盘模式下命中 `scan_roots` 的节点自动标记 `IS_WORKSPACE` 并加权，确保海量系统文件不会淹没日常项目代码。
 - **AI 会话源**：只读适配 Antigravity / Gemini、Codex、Claude Code 本地 JSONL 会话文件，提取标题、关联目录、时间戳与正文摘要。
 
-### 3.3 预览层与桌面交互层（`src-tauri` + `src/`）
+### 3.3 全文正文检索引擎（`crates/core/src/fts.rs` · MVP 2）
+
+- **精准范围收敛（绝不扫全盘正文）**：只索引两类高价值正文源 -- 本地 AI 历史长对话完整正文（上限 4 MB / 会话，严格只读）与用户显式配置的知识目录（`knowledge_roots`，白名单纯文本 / Markdown / 代码后缀，单文件上限 2 MB、遵循 `.gitignore` 与 NUL 字节二进制拦截）。
+- **零词典中英文混合分词（`CjkMixedTokenizer`）**：索引侧对 ASCII/数字词元转小写、对连续 CJK 字符按严格单调递增偏移产出 Unigram + Bigram；查询侧对 2 字及以上中文仅查 Bigram、单字查 Unigram，兼顾单字召回、多字精准与 `SnippetGenerator` 无噪声连续高亮，省去 MB 级中文分词词典。
+- **15 MB 写缓冲用完即释与增量指纹同步**：落盘至 `%APPDATA%\nasus-find\fts-index\`，维护原子 `manifest.json`（按 `path + modified_secs + size_bytes` 对比），无变更时零写入、不创建 `IndexWriter`；仅在存在增量变更时按需创建单线程 15 MB `IndexWriter`，提交后立刻释放；后台 `notify` 监听知识目录经 1.2 s 防抖合批增量入库；异常或旧版 Schema 自动清空重建。
+- **双通道检索联动**：支持显式 `fts:` / `fts:ai:` / `fts:doc:` / `content:` 前缀与顶部「正文」标签检索，返回结构化 `SnippetPart`（零 HTML 注入）高亮片段；普通 `ai:` 查询也会自动合并深层长对话正文命中与摘要，并在预览面板自动定位至命中轮次上下文。
+
+### 3.4 预览层与桌面交互层（`src-tauri` + `src/`）
 
 - **安全富媒体预览**：文本与代码限 64 KB 截断；Markdown 支持零 `dangerouslySetInnerHTML` 安全渲染与源码一键切换；4 MB 内图片（含 SVG）通过后端 base64 编码走 `<img>` 沙箱直出；目录返回按目录优先排序的 `DirPreviewEntry` 支持单击钻取、双击打开。
 - **桌面壳行为**：基于 Win32 Named Mutex + Event 实现单实例保护与二次启动唤醒；监听 `WindowEvent::Focused(false)` 支持可配置的失焦自动隐藏（含 240 ms 防抖与原生对话框防误触守卫）；真实探测 `PATH` 与标准安装目录启动偏好 IDE（Cursor / VS Code / IDEA），全部后台辅助进程附加 `CREATE_NO_WINDOW` 消除黑框；支持动态全局快捷键重注册与零 UAC HKCU 开机自启。
@@ -45,4 +52,4 @@ nasus-find/
 
 1. **MVP 1（已完成）**：工作区零 UAC 极速搜索 + 拼音 / 驼峰排序 + Windows 复合搜索语法 + 本地 AI 会话只读检索 + 配置与 Frecency 持久化。
 2. **MVP 1.5（已完成）**：紧凑 32 B 并发内存引擎 + 独立只读 NTFS MFT / USN 服务与双模式无感切换 + 富媒体预览与桌面端交互完善。
-3. **MVP 2（规划中）**：集成 `tantivy` 支持 AI 对话正文与指定知识目录全文检索，沉淀开放数据源扩展协议。
+3. **MVP 2（已完成）**：集成 `tantivy 0.27` + 零词典 CJK Bigram/Unigram 分词、15 MB 写缓冲用完即释、AI 长对话完整正文与知识目录增量全文检索、`fts:` 片段高亮与命中上下文预览定位。

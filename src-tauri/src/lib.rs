@@ -1,18 +1,21 @@
 mod ntfs_client;
 mod platform;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nasus_find_core::{
-    dedup_root_strings, default_config_dir, detect_session_tool, load_config, load_frecency,
-    normalize_root_key, read_preview, read_session_preview, save_config, save_frecency,
-    scan_default_ai_sessions, scan_roots_compact, AppConfig, EngineStats, IndexMode, ItemKind,
-    PreferredIde, PreviewPayload, SearchEngine, SearchResponse, DEFAULT_PREVIEW_BYTES,
-    DEFAULT_RESULT_LIMIT,
+    dedup_root_strings, default_config_dir, detect_session_tool, is_supported_knowledge_file,
+    load_config, load_frecency, normalize_root_key, read_preview,
+    read_session_preview_with_query, save_config, save_frecency, scan_default_ai_sessions,
+    scan_roots_compact, AppConfig, EngineStats, FtsEngine, FtsQuerySpec, FtsSourceFilter,
+    IndexMode, ItemKind, ParsedQuery, PreferredIde, PreviewPayload, SearchEngine, SearchResponse,
+    DEFAULT_PREVIEW_BYTES, DEFAULT_RESULT_LIMIT,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use ntfs_client::{
@@ -39,10 +42,18 @@ struct SettingsSnapshot {
     config_dir: String,
     frecency_count: usize,
     ntfs_service: NtfsServiceSnapshot,
+    fts_doc_count: usize,
+    fts_index_dir: String,
+    fts_index_bytes: u64,
+    fts_indexing: bool,
 }
 
 struct AppState {
     engine: Arc<RwLock<SearchEngine>>,
+    fts: Arc<RwLock<Option<Arc<FtsEngine>>>>,
+    fts_indexing: Arc<AtomicBool>,
+    fts_change_tx: Mutex<Option<Sender<PathBuf>>>,
+    fts_watcher: Mutex<Option<RecommendedWatcher>>,
     config: Arc<RwLock<AppConfig>>,
     config_dir: PathBuf,
     watcher: Mutex<Option<RecommendedWatcher>>,
@@ -152,6 +163,139 @@ fn start_background_indexing(
     });
 }
 
+fn start_background_fts_sync(
+    app: AppHandle,
+    fts_slot: Arc<RwLock<Option<Arc<FtsEngine>>>>,
+    fts_indexing: Arc<AtomicBool>,
+    config_dir: PathBuf,
+    config: AppConfig,
+    force_rebuild: bool,
+) {
+    if !config.enable_fts {
+        fts_indexing.store(false, Ordering::SeqCst);
+        let _ = app.emit("index-updated", ());
+        return;
+    }
+
+    // Avoid overlapping full syncs; a follow-up request can be triggered manually if needed.
+    if fts_indexing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = app.emit("index-updated", ());
+
+    std::thread::spawn(move || {
+        let fts_dir = config_dir.join("fts-index");
+        let existing = fts_slot.read().ok().and_then(|g| g.clone());
+        let engine_opt = match existing {
+            Some(eng) => Some(eng),
+            None => match FtsEngine::open_or_create(&fts_dir) {
+                Ok(eng) => {
+                    let arc = Arc::new(eng);
+                    if let Ok(mut w) = fts_slot.write() {
+                        *w = Some(Arc::clone(&arc));
+                    }
+                    Some(arc)
+                }
+                Err(_) => None,
+            },
+        };
+
+        if let Some(fts) = engine_opt {
+            let roots: Vec<PathBuf> = config.knowledge_roots.iter().map(PathBuf::from).collect();
+            let _ = fts.sync_default_sources(
+                &roots,
+                config.enable_ai_sessions,
+                MAX_AI_SESSIONS,
+                force_rebuild,
+            );
+        }
+
+        fts_indexing.store(false, Ordering::SeqCst);
+        let _ = app.emit("index-updated", ());
+    });
+}
+
+fn attach_knowledge_watcher(
+    tx: Sender<PathBuf>,
+    roots: &[PathBuf],
+) -> Option<RecommendedWatcher> {
+    if roots.is_empty() {
+        return None;
+    }
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(event) = res else { return };
+        match event.kind {
+            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
+                for p in &event.paths {
+                    if !p.exists() || is_supported_knowledge_file(p) {
+                        let _ = tx.send(p.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    })
+    .ok()?;
+
+    for root in roots {
+        if root.exists() {
+            let _ = watcher.watch(root, RecursiveMode::Recursive);
+        }
+    }
+
+    Some(watcher)
+}
+
+fn reload_knowledge_watcher(state: &AppState, config: &AppConfig) {
+    let tx_opt = state.fts_change_tx.lock().ok().and_then(|g| g.clone());
+    let next = if config.enable_fts {
+        tx_opt.and_then(|tx| {
+            let paths: Vec<PathBuf> = config.knowledge_roots.iter().map(PathBuf::from).collect();
+            attach_knowledge_watcher(tx, &paths)
+        })
+    } else {
+        None
+    };
+    if let Ok(mut guard) = state.fts_watcher.lock() {
+        *guard = next;
+    }
+}
+
+fn spawn_fts_debounce_worker(
+    app: AppHandle,
+    fts_slot: Arc<RwLock<Option<Arc<FtsEngine>>>>,
+    config_slot: Arc<RwLock<AppConfig>>,
+) -> Sender<PathBuf> {
+    let (tx, rx) = mpsc::channel::<PathBuf>();
+    std::thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let mut batch = vec![first];
+            while let Ok(more) = rx.recv_timeout(Duration::from_millis(1200)) {
+                batch.push(more);
+                if batch.len() >= 256 {
+                    break;
+                }
+            }
+            let enabled = config_slot
+                .read()
+                .map(|c| c.enable_fts)
+                .unwrap_or(false);
+            if !enabled {
+                continue;
+            }
+            let fts_opt = fts_slot.read().ok().and_then(|g| g.clone());
+            if let Some(fts) = fts_opt {
+                if let Ok(changed) = fts.apply_knowledge_paths(&batch) {
+                    if changed > 0 {
+                        let _ = app.emit("index-updated", ());
+                    }
+                }
+            }
+        }
+    });
+    tx
+}
+
 fn attach_watcher(
     engine: Arc<RwLock<SearchEngine>>,
     roots: &[PathBuf],
@@ -211,11 +355,26 @@ fn build_snapshot(state: &AppState) -> Result<SettingsSnapshot, String> {
         .read()
         .map(|g| g.frecency_count())
         .unwrap_or(0);
+    let fts_index_dir = strip_verbatim_prefix(&state.config_dir.join("fts-index"));
+    let (fts_doc_count, fts_index_bytes) = state
+        .fts
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|fts| {
+            let st = fts.stats();
+            (st.doc_count, st.index_bytes)
+        })
+        .unwrap_or((0, 0));
     Ok(SettingsSnapshot {
         config,
         config_dir: strip_verbatim_prefix(&state.config_dir),
         frecency_count,
         ntfs_service: probe_ntfs_service(),
+        fts_doc_count,
+        fts_index_dir,
+        fts_index_bytes,
+        fts_indexing: state.fts_indexing.load(Ordering::Relaxed),
     })
 }
 
@@ -235,29 +394,136 @@ fn search_items(
     query: String,
     limit: Option<usize>,
 ) -> Result<SearchResponse, String> {
-    let guard = state
-        .engine
+    let cap = limit.unwrap_or(DEFAULT_RESULT_LIMIT);
+    let parsed = ParsedQuery::parse(&query);
+    let fts_enabled = state
+        .config
         .read()
-        .map_err(|_| "索引锁读取失败".to_string())?;
-    Ok(guard.search(&query, limit.unwrap_or(DEFAULT_RESULT_LIMIT)))
+        .map(|c| c.enable_fts)
+        .unwrap_or(true);
+
+    // 1. Explicit full-text search mode (`fts:` / `content:` / `正文` tab)
+    if parsed.fts.enabled {
+        if !fts_enabled {
+            return Ok(SearchResponse {
+                items: Vec::new(),
+                total_indexed: 0,
+                elapsed_us: 0,
+                active_filter: "fts:".to_string(),
+                query_warning: Some("全文正文检索已在设置中关闭".to_string()),
+            });
+        }
+        let fts_opt = state.fts.read().ok().and_then(|g| g.clone());
+        let Some(fts) = fts_opt else {
+            return Ok(SearchResponse {
+                items: Vec::new(),
+                total_indexed: 0,
+                elapsed_us: 0,
+                active_filter: "fts:".to_string(),
+                query_warning: Some("全文索引初始化中，请稍候...".to_string()),
+            });
+        };
+        let frecency = state
+            .engine
+            .read()
+            .map(|g| g.export_frecency())
+            .unwrap_or_default();
+        return Ok(fts.search(&parsed.fts, &frecency, cap));
+    }
+
+    // 2. Standard sub-millisecond compact memory search
+    let (mut response, frecency) = {
+        let guard = state
+            .engine
+            .read()
+            .map_err(|_| "索引锁读取失败".to_string())?;
+        let resp = guard.search(&query, cap);
+        let frec = if fts_enabled
+            && parsed.active_filter == "ai:"
+            && !parsed.fts.include_terms.is_empty()
+        {
+            Some(guard.export_frecency())
+        } else {
+            None
+        };
+        (resp, frec)
+    };
+
+    // 3. Automatically enrich `ai:` queries with deep full-text AI transcript hits & snippets
+    if let Some(frec) = frecency {
+        if let Some(fts) = state.fts.read().ok().and_then(|g| g.clone()) {
+            let ai_spec = FtsQuerySpec {
+                enabled: true,
+                source: FtsSourceFilter::AiSession,
+                include_terms: parsed.fts.include_terms.clone(),
+                exclude_terms: parsed.fts.exclude_terms.clone(),
+                exts: Vec::new(),
+                path_filters: parsed.fts.path_filters.clone(),
+            };
+            let fts_resp = fts.search(&ai_spec, &frec, cap);
+            if !fts_resp.items.is_empty() {
+                let mut seen: HashSet<String> = response
+                    .items
+                    .iter()
+                    .map(|i| normalize_root_key(&i.path))
+                    .collect();
+
+                // Attach snippet to already-matched AI sessions, or append deep-turn hits
+                for fts_item in fts_resp.items {
+                    let key = normalize_root_key(&fts_item.path);
+                    if let Some(existing) = response
+                        .items
+                        .iter_mut()
+                        .find(|i| normalize_root_key(&i.path) == key)
+                    {
+                        if existing.snippet.is_none() && fts_item.snippet.is_some() {
+                            existing.snippet = fts_item.snippet;
+                        }
+                    } else if seen.insert(key) {
+                        response.items.push(fts_item);
+                    }
+                }
+
+                response.items.sort_unstable_by(|a, b| {
+                    b.score
+                        .cmp(&a.score)
+                        .then_with(|| b.modified_secs.cmp(&a.modified_secs))
+                });
+                response.items.truncate(cap);
+            }
+        }
+    }
+
+    Ok(response)
 }
 
 #[tauri::command]
-fn get_preview(path: String, kind: Option<ItemKind>) -> PreviewPayload {
+fn get_preview(path: String, kind: Option<ItemKind>, query: Option<String>) -> PreviewPayload {
     let target = Path::new(&path);
     if kind == Some(ItemKind::AiSession) || detect_session_tool(target).is_some() {
-        return read_session_preview(target);
+        return read_session_preview_with_query(target, query.as_deref());
     }
     read_preview(target, DEFAULT_PREVIEW_BYTES)
 }
 
 #[tauri::command]
 fn get_engine_stats(state: State<'_, AppState>) -> Result<EngineStats, String> {
-    let guard = state
+    let mut stats = state
         .engine
         .read()
-        .map_err(|_| "索引锁读取失败".to_string())?;
-    Ok(guard.stats())
+        .map_err(|_| "索引锁读取失败".to_string())?
+        .stats();
+    stats.fts_enabled = state
+        .config
+        .read()
+        .map(|c| c.enable_fts)
+        .unwrap_or(true);
+    stats.fts_indexing = state.fts_indexing.load(Ordering::Relaxed);
+    if let Some(fts) = state.fts.read().ok().and_then(|g| g.clone()) {
+        stats.fts_doc_count = fts.doc_count();
+        stats.fts_last_indexed_ms = fts.last_indexed_ms();
+    }
+    Ok(stats)
 }
 
 #[tauri::command]
@@ -376,8 +642,142 @@ fn set_ai_sessions_enabled(
     };
 
     let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
-    start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
+    start_background_indexing(app.clone(), Arc::clone(&state.engine), updated.clone(), stop);
+    start_background_fts_sync(
+        app,
+        Arc::clone(&state.fts),
+        Arc::clone(&state.fts_indexing),
+        state.config_dir.clone(),
+        updated,
+        false,
+    );
     build_snapshot(&state)
+}
+
+#[tauri::command]
+fn set_fts_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<SettingsSnapshot, String> {
+    let updated = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "配置锁写入失败".to_string())?;
+        guard.enable_fts = enabled;
+        save_config(&state.config_dir, &guard)?;
+        guard.clone()
+    };
+
+    reload_knowledge_watcher(&state, &updated);
+    start_background_fts_sync(
+        app,
+        Arc::clone(&state.fts),
+        Arc::clone(&state.fts_indexing),
+        state.config_dir.clone(),
+        updated,
+        false,
+    );
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+fn add_knowledge_root(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<SettingsSnapshot, String> {
+    let cleaned = path.trim().trim_matches('"').trim();
+    if cleaned.is_empty() {
+        return Err("请输入有效的知识库目录路径".to_string());
+    }
+    let target = PathBuf::from(cleaned);
+    if !target.exists() {
+        return Err("目录不存在，请检查路径是否正确".to_string());
+    }
+    if !target.is_dir() {
+        return Err("所选路径不是文件夹目录".to_string());
+    }
+    let canonical_str = target
+        .canonicalize()
+        .map(|p| strip_verbatim_prefix(&p))
+        .unwrap_or_else(|_| cleaned.to_string());
+
+    let updated = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "配置锁写入失败".to_string())?;
+        let new_key = normalize_root_key(&canonical_str);
+        if guard
+            .knowledge_roots
+            .iter()
+            .any(|r| normalize_root_key(r) == new_key)
+        {
+            return Err("该目录已在知识库全文检索列表中".to_string());
+        }
+        guard.knowledge_roots.push(canonical_str);
+        guard.knowledge_roots = dedup_root_strings(guard.knowledge_roots.clone());
+        save_config(&state.config_dir, &guard)?;
+        guard.clone()
+    };
+
+    reload_knowledge_watcher(&state, &updated);
+    start_background_fts_sync(
+        app,
+        Arc::clone(&state.fts),
+        Arc::clone(&state.fts_indexing),
+        state.config_dir.clone(),
+        updated,
+        false,
+    );
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+fn remove_knowledge_root(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<SettingsSnapshot, String> {
+    let target_key = normalize_root_key(&path);
+    let updated = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "配置锁写入失败".to_string())?;
+        guard
+            .knowledge_roots
+            .retain(|r| normalize_root_key(r) != target_key);
+        save_config(&state.config_dir, &guard)?;
+        guard.clone()
+    };
+
+    reload_knowledge_watcher(&state, &updated);
+    start_background_fts_sync(
+        app,
+        Arc::clone(&state.fts),
+        Arc::clone(&state.fts_indexing),
+        state.config_dir.clone(),
+        updated,
+        false,
+    );
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+fn rebuild_fts_index(app: AppHandle, state: State<'_, AppState>) {
+    if let Ok(cfg) = state.config.read() {
+        start_background_fts_sync(
+            app,
+            Arc::clone(&state.fts),
+            Arc::clone(&state.fts_indexing),
+            state.config_dir.clone(),
+            cfg.clone(),
+            true,
+        );
+    }
 }
 
 #[tauri::command]
@@ -563,7 +963,15 @@ fn hide_window(app: AppHandle) {
 fn rebuild_index(app: AppHandle, state: State<'_, AppState>) {
     if let Ok(cfg) = state.config.read() {
         let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
-        start_background_indexing(app, Arc::clone(&state.engine), cfg.clone(), stop);
+        start_background_indexing(app.clone(), Arc::clone(&state.engine), cfg.clone(), stop);
+        start_background_fts_sync(
+            app,
+            Arc::clone(&state.fts),
+            Arc::clone(&state.fts_indexing),
+            state.config_dir.clone(),
+            cfg.clone(),
+            false,
+        );
     }
 }
 
@@ -640,6 +1048,10 @@ pub fn run() {
     let initial_shortcut = initial_config.shortcut.clone();
     let app_state = AppState {
         engine: Arc::clone(&engine),
+        fts: Arc::new(RwLock::new(None)),
+        fts_indexing: Arc::new(AtomicBool::new(false)),
+        fts_change_tx: Mutex::new(None),
+        fts_watcher: Mutex::new(None),
         config: Arc::new(RwLock::new(initial_config.clone())),
         config_dir,
         watcher: Mutex::new(watcher),
@@ -736,8 +1148,16 @@ pub fn run() {
                             start_background_indexing(
                                 app.clone(),
                                 Arc::clone(&state.engine),
-                                cfg,
+                                cfg.clone(),
                                 stop,
+                            );
+                            start_background_fts_sync(
+                                app.clone(),
+                                Arc::clone(&state.fts),
+                                Arc::clone(&state.fts_indexing),
+                                state.config_dir.clone(),
+                                cfg,
+                                false,
                             );
                         }
                     }
@@ -763,7 +1183,31 @@ pub fn run() {
             // Trigger initial workspace or NTFS full-disk indexing asynchronously.
             let state = app.state::<AppState>();
             let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
-            start_background_indexing(handle, Arc::clone(&state.engine), initial_config, stop);
+            start_background_indexing(
+                handle.clone(),
+                Arc::clone(&state.engine),
+                initial_config.clone(),
+                stop,
+            );
+
+            // Spawn debounced knowledge-root watcher worker + initial incremental FTS sync.
+            let tx = spawn_fts_debounce_worker(
+                handle.clone(),
+                Arc::clone(&state.fts),
+                Arc::clone(&state.config),
+            );
+            if let Ok(mut guard) = state.fts_change_tx.lock() {
+                *guard = Some(tx);
+            }
+            reload_knowledge_watcher(&state, &initial_config);
+            start_background_fts_sync(
+                handle,
+                Arc::clone(&state.fts),
+                Arc::clone(&state.fts_indexing),
+                state.config_dir.clone(),
+                initial_config,
+                false,
+            );
 
             Ok(())
         })
@@ -776,6 +1220,10 @@ pub fn run() {
             remove_scan_root,
             reset_scan_roots,
             set_ai_sessions_enabled,
+            set_fts_enabled,
+            add_knowledge_root,
+            remove_knowledge_root,
+            rebuild_fts_index,
             set_index_mode,
             get_ntfs_service_status,
             install_ntfs_service,

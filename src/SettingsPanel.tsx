@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import {
   ArrowLeft,
+  BookOpen,
   Folder,
   FolderPlus,
   HardDrive,
@@ -10,14 +11,18 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  addKnowledgeRoot,
   addScanRoot,
   clearFrecencyHistory,
   getSettingsSnapshot,
   installNtfsService,
   pickDirectory,
+  rebuildFtsIndex,
+  removeKnowledgeRoot,
   removeScanRoot,
   resetScanRoots,
   setAiSessionsEnabled,
+  setFtsEnabled,
   setHideOnBlur,
   setIndexMode,
   setLaunchAtStartup,
@@ -41,6 +46,12 @@ const IDE_OPTIONS: Array<{ id: PreferredIde; label: string }> = [
   { id: "idea", label: "IDEA" },
 ];
 
+function formatIndexBytes(bytes: number): string {
+  if (bytes <= 0) return "0 KB";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function SettingsPanel({
   snapshot,
   onChange,
@@ -53,8 +64,10 @@ export function SettingsPanel({
   onToast: (msg: string) => void;
 }) {
   const [newPath, setNewPath] = useState("");
+  const [newKnowledgePath, setNewKnowledgePath] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [ftsErrorMsg, setFtsErrorMsg] = useState<string | null>(null);
 
   const handleAdd = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -267,6 +280,87 @@ export function SettingsPanel({
       onToast("已清空高频排序学习记录");
     } catch (err) {
       setErrorMsg(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleFts = async () => {
+    if (!snapshot) return;
+    setBusy(true);
+    setFtsErrorMsg(null);
+    try {
+      const next = await setFtsEnabled(!snapshot.config.enableFts);
+      onChange(next);
+      onToast(
+        next.config.enableFts
+          ? "已开启全文正文检索，正在后台增量同步"
+          : "已关闭全文正文检索"
+      );
+    } catch (err) {
+      setFtsErrorMsg(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddKnowledge = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const trimmed = newKnowledgePath.trim();
+    if (!trimmed) {
+      setFtsErrorMsg("请输入或选择知识库目录路径");
+      return;
+    }
+    setBusy(true);
+    setFtsErrorMsg(null);
+    try {
+      const next = await addKnowledgeRoot(trimmed);
+      onChange(next);
+      setNewKnowledgePath("");
+      onToast("已添加知识库目录，正在后台同步正文索引");
+    } catch (err) {
+      setFtsErrorMsg(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePickKnowledge = async () => {
+    setFtsErrorMsg(null);
+    try {
+      const chosen = await pickDirectory();
+      if (chosen) {
+        setNewKnowledgePath(chosen);
+      }
+    } catch (err) {
+      setFtsErrorMsg(String(err));
+    }
+  };
+
+  const handleRemoveKnowledge = async (root: string) => {
+    setBusy(true);
+    setFtsErrorMsg(null);
+    try {
+      const next = await removeKnowledgeRoot(root);
+      onChange(next);
+      onToast("已移除知识库目录并同步清理全文索引");
+    } catch (err) {
+      setFtsErrorMsg(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRebuildFts = async () => {
+    setBusy(true);
+    setFtsErrorMsg(null);
+    try {
+      await rebuildFtsIndex();
+      onToast("正在后台全量重建全文正文索引...");
+      const next = await getSettingsSnapshot();
+      onChange(next);
+    } catch (err) {
+      setFtsErrorMsg(String(err));
     } finally {
       setBusy(false);
     }
@@ -735,7 +829,193 @@ export function SettingsPanel({
           </button>
         </section>
 
-        {/* Section 3: Frecency Persistence */}
+        {/* Section 4: Full-Text Search (MVP 2 · Tantivy + CJK Bigram) */}
+        <section
+          className="pt-4 space-y-3"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2
+                className="text-[14px] font-semibold"
+                style={{ color: "var(--text-primary)" }}
+              >
+                全文正文检索（AI 长对话 + 知识目录）
+              </h2>
+              <p
+                className="mt-0.5 text-[13px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                使用 <code className="font-code">fts:</code> 或顶部「正文」标签秒搜 AI 完整对话与指定知识库纯文本 / Markdown / 代码文档（15 MB 写缓冲用完即释，不扫描全盘正文）
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="开启全文正文检索"
+              aria-checked={snapshot?.config.enableFts ?? true}
+              disabled={busy}
+              onClick={() => void handleToggleFts()}
+              className="ui-transition relative inline-flex h-6 w-11 shrink-0 items-center rounded-full px-0.5 disabled:opacity-50"
+              style={{
+                backgroundColor: (snapshot?.config.enableFts ?? true)
+                  ? "var(--accent)"
+                  : "var(--border-strong)",
+              }}
+            >
+              <span
+                className="ui-transition inline-block h-5 w-5 rounded-full bg-white shadow-xs"
+                style={{
+                  transform: (snapshot?.config.enableFts ?? true)
+                    ? "translateX(20px)"
+                    : "translateX(0px)",
+                }}
+              />
+            </button>
+          </div>
+
+          <div
+            className="flex items-center justify-between gap-3 rounded-lg px-4 py-2.5 text-[13px]"
+            style={{
+              backgroundColor: "var(--bg-shell)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <BookOpen
+                className="h-4 w-4 shrink-0"
+                style={{ color: "var(--accent)" }}
+              />
+              <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+                {snapshot?.ftsIndexing
+                  ? "正在后台增量同步全文正文索引..."
+                  : `已索引 ${snapshot?.ftsDocCount ?? 0} 篇正文 · 磁盘占用 ${formatIndexBytes(
+                      snapshot?.ftsIndexBytes ?? 0
+                    )}`}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={busy || !(snapshot?.config.enableFts ?? true)}
+              onClick={() => void handleRebuildFts()}
+              className="ui-transition shrink-0 inline-flex items-center gap-1 rounded-md px-2.5 py-1 hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              style={{ color: "var(--accent)", fontWeight: 500 }}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${snapshot?.ftsIndexing ? "animate-spin" : ""}`}
+              />
+              重建全文索引
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleAddKnowledge(e)}
+            className="flex items-center gap-2.5"
+          >
+            <input
+              type="text"
+              value={newKnowledgePath}
+              onChange={(e) => {
+                setNewKnowledgePath(e.target.value);
+                if (ftsErrorMsg) setFtsErrorMsg(null);
+              }}
+              placeholder="添加知识库 / 笔记目录（如 D:\notes、Obsidian 仓库）"
+              aria-label="新增知识库全文检索目录"
+              disabled={busy || !(snapshot?.config.enableFts ?? true)}
+              className="search-input flex-1 rounded-md px-3 py-2 text-[14px] disabled:opacity-50"
+              style={{
+                backgroundColor: "var(--bg-shell)",
+                border: "1px solid var(--border-hairline)",
+                color: "var(--text-primary)",
+              }}
+              spellCheck={false}
+            />
+            <button
+              type="button"
+              disabled={busy || !(snapshot?.config.enableFts ?? true)}
+              onClick={() => void handlePickKnowledge()}
+              className="ui-transition inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-[13px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              style={{
+                border: "1px solid var(--border-hairline)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <FolderPlus className="h-4 w-4" style={{ color: "var(--accent)" }} />
+              浏览选择
+            </button>
+            <button
+              type="submit"
+              disabled={busy || !(snapshot?.config.enableFts ?? true)}
+              className="ui-transition rounded-md px-3.5 py-2 text-[13px] font-medium hover:opacity-90 disabled:opacity-50"
+              style={{
+                backgroundColor: "var(--accent)",
+                color: "var(--accent-ink)",
+              }}
+            >
+              添加知识库
+            </button>
+          </form>
+
+          {ftsErrorMsg && (
+            <p className="text-[13px] text-rose-600 dark:text-rose-400">
+              {ftsErrorMsg}
+            </p>
+          )}
+
+          <div
+            className="rounded-lg overflow-hidden"
+            style={{
+              backgroundColor: "var(--bg-shell)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            {!snapshot || snapshot.config.knowledgeRoots.length === 0 ? (
+              <p
+                className="px-4 py-3 text-[13px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                暂未添加自定义知识库目录（当前已自动索引本地 AI 长对话完整正文）
+              </p>
+            ) : (
+              snapshot.config.knowledgeRoots.map((root, idx) => (
+                <div
+                  key={root}
+                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-[13px]"
+                  style={
+                    idx > 0
+                      ? { borderTop: "1px solid var(--border-hairline)" }
+                      : undefined
+                  }
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <BookOpen
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--accent)" }}
+                    />
+                    <span
+                      className="truncate font-code"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {root}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRemoveKnowledge(root)}
+                    className="ui-transition shrink-0 inline-flex items-center gap-1 hover:opacity-80 disabled:opacity-50"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    移除
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+
+        {/* Section 5: Frecency Persistence */}
         <section
           className="pt-4 flex items-center justify-between gap-4"
           style={{ borderTop: "1px solid var(--border-hairline)" }}

@@ -1,6 +1,8 @@
 import { X } from "lucide-react";
 
 const SYNTAX_ITEMS = [
+  { example: "fts:分布式锁", desc: "全文正文检索（AI 长对话完整正文 + 知识库文档，带命中高亮片段）" },
+  { example: "fts:ai: Redisson", desc: "仅全文检索本地 AI 长对话正文（也支持 fts:doc: 仅搜知识库文档）" },
   { example: "foo bar", desc: "同时包含多个词（支持 \"带空格词组\"）" },
   { example: "makefile | *.rs", desc: "竖线表示 OR，命中任一条件" },
   { example: "readme !node_modules", desc: "感叹号排除指定词或目录" },

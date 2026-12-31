@@ -95,12 +95,18 @@ export function renderHighlightedLine(line: string, language: string | null): Re
   return parts.length > 0 ? parts : line;
 }
 
-export function renderMatchedText(text: string, rawQuery: string): ReactNode {
-  const cleaned = rawQuery
+export function extractHighlightTerms(rawQuery: string): string[] {
+  return rawQuery
     .split(/[\s|]+/)
+    .map((t) =>
+      t
+        .replace(/^(fts:ai:|fts:doc:|fts:docs:|fts:|content:)/i, "")
+        .replace(/^"|"$/g, "")
+        .trim()
+    )
     .filter(
       (t) =>
-        t &&
+        t.length > 0 &&
         !t.startsWith("!") &&
         !t.includes("*") &&
         !t.includes("?") &&
@@ -109,9 +115,56 @@ export function renderMatchedText(text: string, rawQuery: string): ReactNode {
         ) &&
         !/^[a-z]:[\\/]/i.test(t)
     )
-    .map((t) => t.replace(/^"|"$/g, "").toLowerCase())
-    .filter(Boolean);
+    .map((t) => t.toLowerCase());
+}
 
+export function renderQueryHighlight(text: string, terms: string[]): ReactNode {
+  if (!text || terms.length === 0) return text;
+  const escaped = Array.from(new Set(terms))
+    .filter((t) => t.length >= 1)
+    .sort((a, b) => b.length - a.length)
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (escaped.length === 0) return text;
+
+  const re = new RegExp(`(${escaped.join("|")})`, "gi");
+  const parts: ReactNode[] = [];
+  let lastIndex = 0;
+  let key = 0;
+  let hits = 0;
+
+  for (const match of text.matchAll(re)) {
+    const idx = match.index ?? 0;
+    const tok = match[0];
+    if (!tok) continue;
+    if (idx > lastIndex) {
+      parts.push(text.slice(lastIndex, idx));
+    }
+    parts.push(
+      <mark
+        key={key++}
+        className="rounded px-0.5 font-medium"
+        style={{
+          backgroundColor: "var(--accent-soft)",
+          color: "var(--accent)",
+        }}
+      >
+        {tok}
+      </mark>
+    );
+    lastIndex = idx + tok.length;
+    hits += 1;
+    if (hits >= 24) break;
+  }
+
+  if (hits === 0) return text;
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+export function renderMatchedText(text: string, rawQuery: string): ReactNode {
+  const cleaned = extractHighlightTerms(rawQuery);
   if (cleaned.length === 0) return text;
 
   const lower = text.toLowerCase();

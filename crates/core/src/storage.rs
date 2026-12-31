@@ -42,6 +42,10 @@ pub struct AppConfig {
     pub hide_on_blur: bool,
     #[serde(default)]
     pub launch_at_startup: bool,
+    #[serde(default = "default_true")]
+    pub enable_fts: bool,
+    #[serde(default)]
+    pub knowledge_roots: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -67,6 +71,8 @@ impl Default for AppConfig {
             preferred_ide: PreferredIde::Auto,
             hide_on_blur: true,
             launch_at_startup: false,
+            enable_fts: true,
+            knowledge_roots: Vec::new(),
         }
     }
 }
@@ -145,12 +151,14 @@ pub fn load_config(dir: &Path) -> AppConfig {
         return AppConfig::default();
     };
     cfg.scan_roots = dedup_root_strings(cfg.scan_roots);
+    cfg.knowledge_roots = dedup_root_strings(cfg.knowledge_roots);
     cfg
 }
 
 pub fn save_config(dir: &Path, config: &AppConfig) -> Result<(), String> {
     let mut normalized = config.clone();
     normalized.scan_roots = dedup_root_strings(normalized.scan_roots);
+    normalized.knowledge_roots = dedup_root_strings(normalized.knowledge_roots);
     write_json_atomic(&dir.join("config.json"), &normalized)
 }
 

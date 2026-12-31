@@ -521,6 +521,7 @@ impl SearchEngine {
                             None
                         },
                         workspace_dir: None,
+                        snippet: None,
                     }
                 }
                 CandidateRef::Session(idx) => {
@@ -538,6 +539,7 @@ impl SearchEngine {
                         match_reason: w.reason.to_string(),
                         subtitle: e.subtitle.clone(),
                         workspace_dir: e.workspace_dir.clone(),
+                        snippet: None,
                     }
                 }
             })
@@ -568,6 +570,10 @@ impl SearchEngine {
                 "workspace".to_string()
             },
             ntfs_connected: self.ntfs_connected,
+            fts_enabled: false,
+            fts_doc_count: 0,
+            fts_indexing: false,
+            fts_last_indexed_ms: 0,
         }
     }
 

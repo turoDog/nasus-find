@@ -30,6 +30,13 @@ pub struct IndexedEntry {
     pub workspace_dir: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetPart {
+    pub text: String,
+    pub hit: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
@@ -45,6 +52,8 @@ pub struct SearchResult {
     pub match_reason: String,
     pub subtitle: Option<String>,
     pub workspace_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<Vec<SnippetPart>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,4 +116,12 @@ pub struct EngineStats {
     pub last_indexed_ms: u64,
     pub index_mode: String,
     pub ntfs_connected: bool,
+    #[serde(default)]
+    pub fts_enabled: bool,
+    #[serde(default)]
+    pub fts_doc_count: usize,
+    #[serde(default)]
+    pub fts_indexing: bool,
+    #[serde(default)]
+    pub fts_last_indexed_ms: u64,
 }

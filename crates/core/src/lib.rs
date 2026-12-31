@@ -2,6 +2,7 @@ pub mod ai_sessions;
 pub mod compact;
 pub mod engine;
 pub mod fs_scanner;
+pub mod fts;
 pub mod matcher;
 pub mod model;
 pub mod preview;
@@ -9,21 +10,27 @@ pub mod protocol;
 pub mod storage;
 
 pub use ai_sessions::{
-    detect_session_tool, read_session_preview, scan_ai_sessions_in_home, scan_default_ai_sessions,
-    SessionTool,
+    collect_ai_session_candidates_in_home, collect_default_ai_session_candidates,
+    detect_session_tool, read_ai_session_full_doc, read_session_preview,
+    read_session_preview_with_query, scan_ai_sessions_in_home, scan_default_ai_sessions,
+    AiSessionCandidate, AiSessionFullDoc, SessionTool,
 };
 pub use compact::{
     CompactNode, FileIndex, IndexMemoryStats, NodeInsertMeta, NtfsSnapshotIngestor, NO_PARENT,
 };
 pub use engine::{SearchEngine, DEFAULT_RESULT_LIMIT, MAX_RESULT_LIMIT};
 pub use fs_scanner::{default_scan_roots, entry_from_path, scan_roots, scan_roots_compact};
+pub use fts::{
+    is_supported_knowledge_file, tokenize_fts_query_terms, CjkMixedTokenizer, FtsEngine, FtsStats,
+    FtsSyncReport, FTS_SCHEMA_VERSION, FTS_WRITER_BUDGET_BYTES,
+};
 pub use matcher::{
     build_ai_session_entry, build_entry, clean_pasted_query, extract_camel_initials,
-    extract_pinyin, wildcard_match, CategoryKind, ParsedQuery,
+    extract_pinyin, wildcard_match, CategoryKind, FtsQuerySpec, FtsSourceFilter, ParsedQuery,
 };
 pub use model::{
     AiMessage, DirPreviewEntry, EngineStats, IndexedEntry, ItemKind, PreviewPayload,
-    SearchResponse, SearchResult,
+    SearchResponse, SearchResult, SnippetPart,
 };
 pub use preview::{
     detect_image_mime, encode_base64, read_preview, DEFAULT_PREVIEW_BYTES, MAX_IMAGE_PREVIEW_BYTES,
@@ -307,6 +314,8 @@ mod tests {
             preferred_ide: PreferredIde::Vscode,
             hide_on_blur: false,
             launch_at_startup: true,
+            enable_fts: false,
+            knowledge_roots: vec![r"D:\notes\".to_string(), r"d:/notes".to_string()],
         };
         save_config(&cfg_dir, &cfg).unwrap();
         let loaded_cfg = load_config(&cfg_dir);
@@ -318,8 +327,10 @@ mod tests {
         assert_eq!(loaded_cfg.preferred_ide, PreferredIde::Vscode);
         assert!(!loaded_cfg.hide_on_blur);
         assert!(loaded_cfg.launch_at_startup);
+        assert!(!loaded_cfg.enable_fts);
+        assert_eq!(loaded_cfg.knowledge_roots, vec![r"D:\notes"]);
 
-        // Legacy config.json without new desktop fields deserializes with safe defaults
+        // Legacy config.json without new desktop/FTS fields deserializes with safe defaults
         fs::write(
             cfg_dir.join("config.json"),
             r#"{"scanRoots":["D:\\legacy"],"enableAiSessions":true}"#,
@@ -330,6 +341,8 @@ mod tests {
         assert_eq!(legacy.preferred_ide, PreferredIde::Auto);
         assert!(legacy.hide_on_blur);
         assert!(!legacy.launch_at_startup);
+        assert!(legacy.enable_fts);
+        assert!(legacy.knowledge_roots.is_empty());
 
         // Corrupted JSON falls back cleanly without panicking
         fs::write(cfg_dir.join("config.json"), "{broken json").unwrap();
@@ -850,5 +863,182 @@ mod tests {
             );
             assert!(!res.items.is_empty(), "query `{q}` returned empty");
         }
+    }
+
+    #[test]
+    fn fts_indexes_ai_long_sessions_and_knowledge_docs_with_cjk_snippets_and_incremental_sync() {
+        use std::collections::HashMap;
+
+        // Tokenizer query sanity check: CJK >=2 chars uses Bigrams, 1 char uses Unigram, ASCII lowercased
+        assert_eq!(tokenize_fts_query_terms("分布式锁"), vec!["分布", "布式", "式锁"]);
+        assert_eq!(tokenize_fts_query_terms("锁"), vec!["锁"]);
+        assert_eq!(
+            tokenize_fts_query_terms("Redis 分布式锁"),
+            vec!["redis", "分布", "布式", "式锁"]
+        );
+
+        let tmp = tempdir().unwrap();
+        let fts_dir = tmp.path().join("fts-index");
+        let home_dir = tmp.path().join("fake-home");
+        let notes_dir = tmp.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+
+        // 1. Create a long 75-turn AI session where target keywords live in early & deep turns
+        //    (well beyond MVP 1's 2000-char in-memory excerpt).
+        let ag_logs = home_dir
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join("long-session-1")
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&ag_logs).unwrap();
+        let transcript_path = ag_logs.join("transcript.jsonl");
+        let mut lines = String::new();
+        for turn in 0..75 {
+            let text = if turn == 5 {
+                "核心排查：使用 Redisson 分布式锁看门狗机制避免业务超时提前释放。".to_string()
+            } else if turn == 70 {
+                "线程池饱和时推荐 CallerRunsPolicy 降级回压。".to_string()
+            } else {
+                format!("第 {turn} 轮常规项目讨论与构建日志记录，填充足够长度以验证超长历史对话全文检索。")
+            };
+            lines.push_str(&format!(
+                "{{\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-30T10:{:02}:00Z\",\"content\":\"{}\"}}\n",
+                turn % 60,
+                text
+            ));
+        }
+        fs::write(&transcript_path, &lines).unwrap();
+
+        // 2. Create knowledge base Markdown & Rust docs + a binary file disguised as .txt
+        let doc_arch = notes_dir.join("分布式架构笔记.md");
+        fs::write(
+            &doc_arch,
+            "# 分布式架构笔记\n\n采用 Tantivy CJK Bigram 实现毫秒级本地全文检索，内存预算控制在 15 MB。\n",
+        )
+        .unwrap();
+        let doc_old = notes_dir.join("废弃方案.md");
+        fs::write(
+            &doc_old,
+            "# 旧版架构草案\n\n该方案已废弃，不推荐全盘正文扫描。\n",
+        )
+        .unwrap();
+        let doc_code = notes_dir.join("lock_helper.rs");
+        fs::write(
+            &doc_code,
+            "pub fn acquire_distributed_lock() { /* Redisson watchdog */ }\n",
+        )
+        .unwrap();
+        // Disguised binary file with NUL byte must be safely skipped
+        fs::write(notes_dir.join("corrupt.txt"), b"abc\0\x01\x02binary").unwrap();
+
+        let fts = FtsEngine::open_or_create(&fts_dir).unwrap();
+        let report1 = fts
+            .sync_sources_with_home(std::slice::from_ref(&notes_dir), Some(&home_dir), 50, false)
+            .unwrap();
+        assert_eq!(report1.total_docs, 4);
+        assert_eq!(report1.added_or_updated, 4);
+        assert_eq!(report1.skipped_unchanged, 0);
+
+        let empty_frecency = HashMap::new();
+
+        // Search deep turn Chinese phrase inside long AI session + verify exact CJK highlight snippet
+        let q_lock = ParsedQuery::parse("fts:分布式锁");
+        assert!(q_lock.fts.enabled);
+        let res_lock = fts.search(&q_lock.fts, &empty_frecency, 10);
+        assert_eq!(res_lock.items.len(), 1);
+        assert_eq!(res_lock.items[0].kind, ItemKind::AiSession);
+        let snippet = res_lock.items[0].snippet.as_ref().expect("expected highlight snippet");
+        assert!(
+            snippet.iter().any(|p| p.hit && p.text.contains("分布式锁")),
+            "expected merged CJK highlight containing 分布式锁, got {snippet:?}"
+        );
+
+        // Single CJK character search still works via Unigram index + Unigram query
+        let q_single = ParsedQuery::parse("fts:锁");
+        let res_single = fts.search(&q_single.fts, &empty_frecency, 10);
+        assert!(!res_single.items.is_empty());
+
+        // Deep turn ASCII identifier case-insensitive search
+        let q_policy = ParsedQuery::parse("fts:callerrunspolicy");
+        let res_policy = fts.search(&q_policy.fts, &empty_frecency, 10);
+        assert_eq!(res_policy.items.len(), 1);
+        assert_eq!(res_policy.items[0].kind, ItemKind::AiSession);
+
+        // Source filter: fts:ai: vs fts:doc:
+        let q_ai_only = ParsedQuery::parse("fts:ai: Redisson");
+        let res_ai_only = fts.search(&q_ai_only.fts, &empty_frecency, 10);
+        assert_eq!(res_ai_only.items.len(), 1);
+        assert_eq!(res_ai_only.items[0].kind, ItemKind::AiSession);
+
+        let q_doc_only = ParsedQuery::parse("fts:doc: Redisson");
+        let res_doc_only = fts.search(&q_doc_only.fts, &empty_frecency, 10);
+        assert_eq!(res_doc_only.items.len(), 1);
+        assert_eq!(res_doc_only.items[0].name, "lock_helper.rs");
+
+        // Negation & extension filtering
+        let q_excl = ParsedQuery::parse("fts:架构 !废弃 ext:md");
+        let res_excl = fts.search(&q_excl.fts, &empty_frecency, 10);
+        assert_eq!(res_excl.items.len(), 1);
+        assert_eq!(res_excl.items[0].name, "分布式架构笔记.md");
+
+        // Empty fts: query lists recently indexed FTS docs
+        let q_all = ParsedQuery::parse("fts:");
+        let res_all = fts.search(&q_all.fts, &empty_frecency, 10);
+        assert_eq!(res_all.items.len(), 4);
+
+        // Incremental sync skips all unchanged files without rewriting
+        let report2 = fts
+            .sync_sources_with_home(std::slice::from_ref(&notes_dir), Some(&home_dir), 50, false)
+            .unwrap();
+        assert_eq!(report2.added_or_updated, 0);
+        assert_eq!(report2.removed, 0);
+        assert_eq!(report2.skipped_unchanged, 4);
+
+        // Incremental single-file update & deletion
+        let doc_new = notes_dir.join("增量笔记.md");
+        fs::write(&doc_new, "# 增量测试\n\n独一无二的词元 QuantumIndexToken。\n").unwrap();
+        fs::remove_file(&doc_old).unwrap();
+        let changed = fts
+            .apply_knowledge_paths(&[doc_new.clone(), doc_old.clone()])
+            .unwrap();
+        assert_eq!(changed, 2);
+        assert_eq!(fts.doc_count(), 4);
+
+        let q_inc = ParsedQuery::parse("fts:QuantumIndexToken");
+        let res_inc = fts.search(&q_inc.fts, &empty_frecency, 10);
+        assert_eq!(res_inc.items.len(), 1);
+        assert_eq!(res_inc.items[0].name, "增量笔记.md");
+
+        // Preview locates deep turn #5 inside a 75-message AI session when query is provided
+        let preview = read_session_preview_with_query(&transcript_path, Some("fts:Redisson"));
+        let msgs = preview.messages.expect("expected preview messages");
+        assert!(
+            msgs.iter().any(|m| m.content.contains("Redisson")),
+            "preview must center around deep matching turn"
+        );
+    }
+
+    #[test]
+    fn fts_recovers_from_corrupted_index_directory_cleanly() {
+        let tmp = tempdir().unwrap();
+        let fts_dir = tmp.path().join("broken-fts");
+        fs::create_dir_all(&fts_dir).unwrap();
+        fs::write(fts_dir.join("meta.json"), "{corrupted tantivy metadata").unwrap();
+        fs::write(fts_dir.join("manifest.json"), "{broken").unwrap();
+
+        let fts = FtsEngine::open_or_create(&fts_dir).unwrap();
+        assert_eq!(fts.doc_count(), 0);
+
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("hello.md"), "恢复后的全新全文索引文档").unwrap();
+        let report = fts.sync_sources_with_home(&[notes], None, 10, false).unwrap();
+        assert_eq!(report.total_docs, 1);
+
+        let q = ParsedQuery::parse("fts:全文索引");
+        let res = fts.search(&q.fts, &std::collections::HashMap::new(), 5);
+        assert_eq!(res.items.len(), 1);
     }
 }

@@ -167,12 +167,31 @@ pub struct QueryBranch {
     pub terms: Vec<ClauseTerm>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FtsSourceFilter {
+    #[default]
+    All,
+    AiSession,
+    KnowledgeDoc,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FtsQuerySpec {
+    pub enabled: bool,
+    pub source: FtsSourceFilter,
+    pub include_terms: Vec<String>,
+    pub exclude_terms: Vec<String>,
+    pub exts: Vec<String>,
+    pub path_filters: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ParsedQuery {
     pub branches: Vec<QueryBranch>,
     pub active_filter: String,
     pub warning: Option<String>,
     pub has_text_terms: bool,
+    pub fts: FtsQuerySpec,
 }
 
 fn current_unix_secs() -> u64 {
@@ -591,6 +610,38 @@ impl ParsedQuery {
                     }
 
                     if let Some(rest) = lower
+                        .strip_prefix("fts:")
+                        .or_else(|| lower.strip_prefix("content:"))
+                    {
+                        if !negated {
+                            parsed.fts.enabled = true;
+                            if primary_filter.is_none() {
+                                primary_filter = Some("fts:".to_string());
+                            }
+                        }
+                        if let Some(sub) = rest.strip_prefix("ai:") {
+                            parsed.fts.source = FtsSourceFilter::AiSession;
+                            if !sub.is_empty() {
+                                parsed.has_text_terms = true;
+                                parsed.fts.include_terms.push(sub.to_string());
+                            }
+                        } else if let Some(sub) = rest
+                            .strip_prefix("doc:")
+                            .or_else(|| rest.strip_prefix("docs:"))
+                        {
+                            parsed.fts.source = FtsSourceFilter::KnowledgeDoc;
+                            if !sub.is_empty() {
+                                parsed.has_text_terms = true;
+                                parsed.fts.include_terms.push(sub.to_string());
+                            }
+                        } else if !rest.is_empty() {
+                            parsed.has_text_terms = true;
+                            parsed.fts.include_terms.push(rest.to_string());
+                        }
+                        continue;
+                    }
+
+                    if let Some(rest) = lower
                         .strip_prefix("file:")
                         .or_else(|| lower.strip_prefix("f:"))
                     {
@@ -774,6 +825,49 @@ impl ParsedQuery {
 
         if !current.terms.is_empty() {
             parsed.branches.push(current);
+        }
+
+        // Propagate sibling clauses (terms, exclusions, ai:/file:/ext:/in:) into FTS spec
+        // so both `fts:ai: 线程池` and `ai: fts:线程池 !deprecated ext:md` work seamlessly.
+        for branch in &parsed.branches {
+            for term in &branch.terms {
+                match &term.clause {
+                    FilterClause::Kind(KindFilter::AiSession) if !term.negated => {
+                        if parsed.fts.source == FtsSourceFilter::All {
+                            parsed.fts.source = FtsSourceFilter::AiSession;
+                        }
+                    }
+                    FilterClause::Kind(KindFilter::File) if !term.negated => {
+                        if parsed.fts.source == FtsSourceFilter::All {
+                            parsed.fts.source = FtsSourceFilter::KnowledgeDoc;
+                        }
+                    }
+                    FilterClause::Exts(exts) if !term.negated => {
+                        for e in exts {
+                            if !parsed.fts.exts.contains(e) {
+                                parsed.fts.exts.push(e.clone());
+                            }
+                        }
+                    }
+                    FilterClause::PathPrefix(p) | FilterClause::PathContains(p)
+                        if !term.negated =>
+                    {
+                        if !parsed.fts.path_filters.contains(p) {
+                            parsed.fts.path_filters.push(p.clone());
+                        }
+                    }
+                    FilterClause::Text(t) => {
+                        if term.negated {
+                            if !parsed.fts.exclude_terms.contains(t) {
+                                parsed.fts.exclude_terms.push(t.clone());
+                            }
+                        } else if !parsed.fts.include_terms.contains(t) {
+                            parsed.fts.include_terms.push(t.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
 
         parsed.active_filter = primary_filter.unwrap_or_else(|| "all".to_string());

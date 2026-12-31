@@ -49,7 +49,7 @@ const PREVIEW_DEMO_ITEMS: SearchResult[] = [
     modifiedSecs: Math.floor(Date.now() / 1000) - 180,
     score: 940,
     matchReason: "文件名",
-    subtitle: null,
+    subtitle: "知识库",
     workspaceDir: null,
   },
   {
@@ -110,9 +110,88 @@ const PREVIEW_DEMO_ITEMS: SearchResult[] = [
   },
 ];
 
+const PREVIEW_FTS_DEMO_ITEMS: SearchResult[] = [
+  {
+    id: "demo-ai-session-1",
+    name: "如何优化百万级文件索引内存占用？",
+    path: "C:\\Users\\demo\\.gemini\\antigravity-cli\\brain\\demo-1\\.system_generated\\logs\\transcript.jsonl",
+    parentDir: "D:\\projects\\nasus-find",
+    ext: null,
+    kind: "ai_session",
+    sizeBytes: 18420,
+    modifiedSecs: Math.floor(Date.now() / 1000) - 240,
+    score: 960,
+    matchReason: "全文对话",
+    subtitle: "Antigravity",
+    workspaceDir: "D:\\projects\\nasus-find",
+    snippet: [
+      { text: "…使用 parent_id 树压缩与连续字节池（", hit: false },
+      { text: "String Arena", hit: true },
+      { text: "），100 万条记录常驻 ", hit: false },
+      { text: "内存", hit: true },
+      { text: " 可压至 60 MB 以内…", hit: false },
+    ],
+  },
+  {
+    id: "D:\\projects\\nasus-find\\docs\\architecture.md",
+    name: "architecture.md",
+    path: "D:\\projects\\nasus-find\\docs\\architecture.md",
+    parentDir: "D:\\projects\\nasus-find\\docs",
+    ext: "md",
+    kind: "file",
+    sizeBytes: 3840,
+    modifiedSecs: Math.floor(Date.now() / 1000) - 180,
+    score: 890,
+    matchReason: "正文命中",
+    subtitle: "知识库",
+    workspaceDir: null,
+    snippet: [
+      { text: "…MVP 2 锁定 ", hit: false },
+      { text: "Tantivy", hit: true },
+      { text: " + CJK Bigram 分词、15 MB 写缓冲用完即释，专注 AI 长对话与知识目录", hit: false },
+      { text: "全文检索", hit: true },
+      { text: "…", hit: false },
+    ],
+  },
+];
+
 export async function searchItems(query: string, limit = 40): Promise<SearchResponse> {
   if (!isTauriRuntime()) {
     const raw = query.trim().toLowerCase();
+    const isFts = raw.startsWith("fts:") || raw.startsWith("content:");
+    if (isFts) {
+      if (!demoSettings.config.enableFts) {
+        return {
+          items: [],
+          totalIndexed: 0,
+          elapsedUs: 120,
+          activeFilter: "fts:",
+          queryWarning: "全文正文检索已在设置中关闭",
+        };
+      }
+      const ftsBody = raw.replace(/^(fts:ai:|fts:doc:|fts:|content:)\s*/, "");
+      const aiOnly = raw.startsWith("fts:ai:");
+      const docOnly = raw.startsWith("fts:doc:");
+      const items = PREVIEW_FTS_DEMO_ITEMS.filter((i) => {
+        if (aiOnly && i.kind !== "ai_session") return false;
+        if (docOnly && i.kind !== "file") return false;
+        if (!ftsBody) return true;
+        const joinedSnippet = (i.snippet ?? []).map((p) => p.text).join("").toLowerCase();
+        return (
+          i.name.toLowerCase().includes(ftsBody) ||
+          joinedSnippet.includes(ftsBody) ||
+          i.path.toLowerCase().includes(ftsBody)
+        );
+      });
+      return {
+        items: items.slice(0, limit),
+        totalIndexed: PREVIEW_FTS_DEMO_ITEMS.length,
+        elapsedUs: 640,
+        activeFilter: "fts:",
+        queryWarning: null,
+      };
+    }
+
     const onlyAi = raw.startsWith("ai:");
     const onlyProj = raw.startsWith("p:");
     const onlyFile = raw.startsWith("f:");
@@ -141,7 +220,11 @@ export async function searchItems(query: string, limit = 40): Promise<SearchResp
   return invoke<SearchResponse>("search_items", { query, limit });
 }
 
-export async function getPreview(path: string, kind?: ItemKind): Promise<PreviewPayload> {
+export async function getPreview(
+  path: string,
+  kind?: ItemKind,
+  query?: string
+): Promise<PreviewPayload> {
   if (!isTauriRuntime()) {
     if (kind === "ai_session" || path.endsWith("transcript.jsonl")) {
       return {
@@ -255,7 +338,11 @@ export async function getPreview(path: string, kind?: ItemKind): Promise<Preview
       dirEntries: null,
     };
   }
-  return invoke<PreviewPayload>("get_preview", { path, kind: kind ?? null });
+  return invoke<PreviewPayload>("get_preview", {
+    path,
+    kind: kind ?? null,
+    query: query && query.trim() ? query : null,
+  });
 }
 
 export async function getEngineStats(): Promise<EngineStats> {
@@ -271,6 +358,10 @@ export async function getEngineStats(): Promise<EngineStats> {
       lastIndexedMs: 42,
       indexMode: demoSettings.config.indexMode,
       ntfsConnected: false,
+      ftsEnabled: demoSettings.config.enableFts,
+      ftsDocCount: demoSettings.ftsDocCount,
+      ftsIndexing: false,
+      ftsLastIndexedMs: 185,
     };
   }
   return invoke<EngineStats>("get_engine_stats");
@@ -318,6 +409,8 @@ let demoSettings: SettingsSnapshot = {
     preferredIde: "auto",
     hideOnBlur: true,
     launchAtStartup: false,
+    enableFts: true,
+    knowledgeRoots: ["D:\\projects\\nasus-find\\docs"],
   },
   configDir: "C:\\Users\\demo\\AppData\\Roaming\\nasus-find",
   frecencyCount: 12,
@@ -328,13 +421,21 @@ let demoSettings: SettingsSnapshot = {
     binaryFound: true,
     message: "NTFS 全盘服务未运行（当前自动使用零 UAC 工作区模式）",
   },
+  ftsDocCount: 48,
+  ftsIndexDir: "C:\\Users\\demo\\AppData\\Roaming\\nasus-find\\fts-index",
+  ftsIndexBytes: 4_820_000,
+  ftsIndexing: false,
 };
 
 export async function getSettingsSnapshot(): Promise<SettingsSnapshot> {
   if (!isTauriRuntime()) {
     return {
       ...demoSettings,
-      config: { ...demoSettings.config, scanRoots: [...demoSettings.config.scanRoots] },
+      config: {
+        ...demoSettings.config,
+        scanRoots: [...demoSettings.config.scanRoots],
+        knowledgeRoots: [...demoSettings.config.knowledgeRoots],
+      },
     };
   }
   return invoke<SettingsSnapshot>("get_settings_snapshot");
@@ -378,6 +479,41 @@ export async function setAiSessionsEnabled(enabled: boolean): Promise<SettingsSn
     return getSettingsSnapshot();
   }
   return invoke<SettingsSnapshot>("set_ai_sessions_enabled", { enabled });
+}
+
+export async function setFtsEnabled(enabled: boolean): Promise<SettingsSnapshot> {
+  if (!isTauriRuntime()) {
+    demoSettings.config.enableFts = enabled;
+    return getSettingsSnapshot();
+  }
+  return invoke<SettingsSnapshot>("set_fts_enabled", { enabled });
+}
+
+export async function addKnowledgeRoot(path: string): Promise<SettingsSnapshot> {
+  if (!isTauriRuntime()) {
+    const trimmed = path.trim();
+    if (!trimmed) throw new Error("请输入有效的知识库目录路径");
+    if (!demoSettings.config.knowledgeRoots.includes(trimmed)) {
+      demoSettings.config.knowledgeRoots = [...demoSettings.config.knowledgeRoots, trimmed];
+    }
+    return getSettingsSnapshot();
+  }
+  return invoke<SettingsSnapshot>("add_knowledge_root", { path });
+}
+
+export async function removeKnowledgeRoot(path: string): Promise<SettingsSnapshot> {
+  if (!isTauriRuntime()) {
+    demoSettings.config.knowledgeRoots = demoSettings.config.knowledgeRoots.filter((r) => r !== path);
+    return getSettingsSnapshot();
+  }
+  return invoke<SettingsSnapshot>("remove_knowledge_root", { path });
+}
+
+export async function rebuildFtsIndex(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("rebuild_fts_index");
 }
 
 export async function setIndexMode(mode: IndexMode): Promise<SettingsSnapshot> {
