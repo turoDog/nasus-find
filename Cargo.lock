@@ -2088,7 +2088,7 @@ checksum = "a8afc6df942f4c022d70c5725e18df1a705773870e5b7f96fde94ca0334ce77a"
 
 [[package]]
 name = "nasus-find"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nasus-find-core",
  "notify",
@@ -2102,7 +2102,7 @@ dependencies = [
 
 [[package]]
 name = "nasus-find-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ignore",
  "pinyin",
@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "nasus-find-ntfs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nasus-find-core",
  "windows-sys 0.61.2",

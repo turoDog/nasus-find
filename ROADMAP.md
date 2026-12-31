@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-MVP 2 全文正文检索与全新指挥舱 UI（8 套全界面深浅配色、4 套氛围动态背景、声呐主题联动 Logo / 托盘图标、中英双语界面、新 2x 展示图与 9 语言 README）均已完成并全量验证，待提交推送并升级至 `v0.2.0` 发布安装包
+`v0.2.0` 版本升级、全量发布构建（NSIS / MSI / 免安装版 / 独立 NTFS 服务）、实机冒烟验证与全工作区测试 / Clippy 均已完成，已打 `v0.2.0` 标签待上传安装包至 GitHub Releases
 
 ## 进行中
 
@@ -12,8 +12,7 @@ MVP 2 全文正文检索与全新指挥舱 UI（8 套全界面深浅配色、4 �
 
 ## 待办
 
-- 提交并推送本轮指挥舱 UI 改版、声呐图标与 9 语言 README 更新
-- 升级版本号至 `v0.2.0` 并重新构建 NSIS / MSI / 免安装版 / `nasus-find-ntfs.exe` 上传至 GitHub Releases
+- 将 `v0.2.0` 发布安装包与 `SHA256SUMS.txt` 上传至 GitHub Releases
 - NTFS 真机提权联调：按需在设置页点击「安装全盘服务」验证管理员权限下真实 NTFS 卷 MFT 扫描与 USN 实时同步
 
 ## 阻塞与待确认
@@ -21,6 +20,8 @@ MVP 2 全文正文检索与全新指挥舱 UI（8 套全界面深浅配色、4 �
 - 无
 
 ## 最近完成
+
+- 2026-12-31 19:34：完成 `v0.2.0` 版本号升级与完整 Windows 发布构建，同步升级 `Cargo.toml`、`Cargo.lock`、`package.json`、`package-lock.json`、`src-tauri/tauri.conf.json` 与 9 份 README 的安装包引用；产出 NSIS 安装包（`nasus-find_0.2.0_x64-setup.exe`，3.78 MB）、MSI 安装包（`nasus-find_0.2.0_x64_en-US.msi`，5.86 MB）、免安装主程序（`nasus-find.exe`，16.11 MB）与独立全盘服务（`nasus-find-ntfs.exe`，311.5 KB），并备齐 SHA-256 校验码与中文发布说明
 
 - 2026-12-31 18:58：完成指挥舱 UI 全面升级、声呐矢量品牌图标统一、3 张新 2x 展示图与 9 语言文档同步：精简锁定单行融合指挥栏 + 40 px 预览面包屑 + 40 px 底部实体动作栏；新增 `src/appearance.ts`、`src/i18n.ts`、`src/BrandMark.tsx`、`src/DynamicBackground.tsx`；实现跟随系统 / 浅色 / 深色与 8 套全界面深浅配色体系、中英双语实时切换、4 套可开关低开销动态背景（雷雨含窗面雨流与 125% DPI 全缓冲防残影清屏、初雪含双层蓬松动态雪地、星陨含自适应星点与长尾流星、萤火含侧边栏分隔线高亮光缝 + 扩张光圈爆散）；统一替换为「声呐靶心」主题响应矢量 Logo 与全套 Windows 托盘 / 安装包图标（`src-tauri/icons/*` + `build.rs` `rerun-if-changed=icons`），刷新 `docs/images/showcase-{light,dark,settings}.png` 并同步更新主 README 与 8 份多语言 README
 
@@ -43,6 +44,8 @@ MVP 2 全文正文检索与全新指挥舱 UI（8 套全界面深浅配色、4 �
 - 2026-12-27 00:50：完成项目目录初始化、Git 仓库建立（`main` 分支）与根文档（`.gitignore`、`AGENTS.md`、`README.md`、`ROADMAP.md`、`docs/architecture.md`）落盘
 
 ## 最近验证
+
+- 2026-12-31 19:34：`v0.2.0` 发布产物与全工作区回归验收，`npm.cmd run tauri build -- -- -j 1` 与 `cargo build -p nasus-find-ntfs --release -j 1` 全量构建通过（核验 `FileVersion=0.2.0` 与 PE `Subsystem=2` 纯 GUI 无控制台）；独立发布版 `nasus-find.exe` 隔离 `APPDATA` 4 秒实机冒烟通过（`alive=True`、`title=nasus-find`、`cfgOk=True`、`ftsOk=True`），`nasus-find-ntfs.exe --help` 正常输出；`cargo test --workspace -j 1`（13/13 全绿，1 项百万级压测按预期 ignored）与 `cargo clippy --workspace --all-targets -j 1 -- -D warnings`（全 3 crate 零警告）通过；注：已打 `v0.2.0` 标签并推送至 `origin`，待在 GitHub Releases 页面上传发布安装包与 `SHA256SUMS.txt`
 
 - 2026-12-31 18:58：指挥舱 UI 改版、声呐图标与 9 语言文档全量校验，`cargo test --workspace -j 1`（13/13 全绿，1 项百万级压测按预期 ignored）、`cargo clippy --workspace --all-targets -j 1 -- -D warnings`（全 3 crate 零警告）、`npm.cmd run build`（`tsc && vite build` 零错误，产包 368.02 kB JS / 29.03 kB CSS）、`cargo build -p nasus-find -j 1` 完整重编嵌入新托盘图标通过；9 份 README 共 117 处本地相对链接核验 0 断链；3 张新 2x 演示截图（琥珀暖卷浅色、午夜暮蓝紫深色 + 萤火光环爆散、北欧深林绿设置页）及 1.25x DPI Canvas 恢复回归经无头 Edge 实渲染并人工核验通过；注：尚未重打 `v0.2.0` NSIS / MSI 发布安装包
 

@@ -44,8 +44,8 @@
 
 **直接安装（推荐）**：前往本仓库 [GitHub Releases](https://github.com/turoDog/nasus-find/releases) 下载对应版本安装包：
 
-- `nasus-find_0.1.0_x64-setup.exe`（NSIS 安装包，双击开箱即用，默认零 UAC 工作区模式）
-- `nasus-find_0.1.0_x64_en-US.msi`（Windows Installer 标准 MSI 安装包）
+- `nasus-find_0.2.0_x64-setup.exe`（NSIS 安装包，双击开箱即用，默认零 UAC 工作区模式）
+- `nasus-find_0.2.0_x64_en-US.msi`（Windows Installer 标准 MSI 安装包）
 - 如需解锁全盘百万级文件 NTFS 秒搜，可同步下载可选独立服务 `nasus-find-ntfs.exe` 放在与主程序同目录，在应用设置页点击「安装全盘服务」按需单次提权启用。
 
 **从源码开发与构建**：开发环境前提为 Windows 10/11、Rust（rustc / cargo）、Visual Studio C++ Build Tools、Node.js（已验证 v26+）、WebView2 Runtime（Windows 11 默认内置）。

@@ -44,8 +44,8 @@ Eine extrem schnelle Open-Source-Such-Workbench für Windows-Entwickler und KI-P
 
 **Direkter Download (Empfohlen)**: Lade die aktuelle Version über [GitHub Releases](https://github.com/turoDog/nasus-find/releases) herunter:
 
-- `nasus-find_0.1.0_x64-setup.exe` (NSIS-Installer, sofort einsatzbereit im UAC-freien Workspace-Modus)
-- `nasus-find_0.1.0_x64_en-US.msi` (Standard-Windows-Installer-MSI-Paket)
+- `nasus-find_0.2.0_x64-setup.exe` (NSIS-Installer, sofort einsatzbereit im UAC-freien Workspace-Modus)
+- `nasus-find_0.2.0_x64_en-US.msi` (Standard-Windows-Installer-MSI-Paket)
 - Für die Vollplatten-NTFS-Suche über Millionen Dateien lade optional `nasus-find-ntfs.exe` in denselben Ordner herunter und klicke in den Einstellungen auf „Vollplattendienst installieren“.
 
 **Entwicklung & Build aus dem Quellcode**: Voraussetzungen sind Windows 10/11, Rust (`rustc` / `cargo`), Visual Studio C++ Build Tools, Node.js (verifiziert ab v26+) sowie WebView2 Runtime (in Windows 11 enthalten).

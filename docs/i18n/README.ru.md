@@ -44,8 +44,8 @@
 
 **Прямая загрузка (Рекомендуется)**: Скачайте установщик со страницы [GitHub Releases](https://github.com/turoDog/nasus-find/releases):
 
-- `nasus-find_0.1.0_x64-setup.exe` (установщик NSIS, готов к работе без UAC в режиме рабочей области)
-- `nasus-find_0.1.0_x64_en-US.msi` (стандартный пакет Windows Installer MSI)
+- `nasus-find_0.2.0_x64-setup.exe` (установщик NSIS, готов к работе без UAC в режиме рабочей области)
+- `nasus-find_0.2.0_x64_en-US.msi` (стандартный пакет Windows Installer MSI)
 - Для поиска по всему диску NTFS скачайте опциональную службу `nasus-find-ntfs.exe`, поместите рядом с основным файлом и нажмите «Установить службу полного диска» в настройках.
 
 **Сборка из исходного кода**: Требуются Windows 10/11, Rust (`rustc` / `cargo`), Visual Studio C++ Build Tools, Node.js (проверено на v26+) и WebView2 Runtime (встроен в Windows 11).

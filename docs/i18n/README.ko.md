@@ -44,8 +44,8 @@ Windows 개발자와 AI 헤비 유저를 위한 오픈소스 초고속 로컬 �
 
 **직접 설치(권장)**: [GitHub Releases](https://github.com/turoDog/nasus-find/releases)에서 최신 설치 파일을 다운로드하세요:
 
-- `nasus-find_0.1.0_x64-setup.exe`(NSIS 설치 프로그램, UAC 없는 워크스페이스 모드로 즉시 실행)
-- `nasus-find_0.1.0_x64_en-US.msi`(표준 Windows Installer MSI 패키지)
+- `nasus-find_0.2.0_x64-setup.exe`(NSIS 설치 프로그램, UAC 없는 워크스페이스 모드로 즉시 실행)
+- `nasus-find_0.2.0_x64_en-US.msi`(표준 Windows Installer MSI 패키지)
 - 전체 디스크 NTFS 초고속 검색을 사용하려면 선택형 독립 서비스 `nasus-find-ntfs.exe`를 같은 폴더에 두고 설정 화면에서 「전체 디스크 서비스 설치」를 클릭하세요.
 
 **소스 개발 및 빌드**: Windows 10/11, Rust(`rustc` / `cargo`), Visual Studio C++ Build Tools, Node.js(v26+ 검증), WebView2 Runtime(Windows 11 기본 내장)이 필요합니다.

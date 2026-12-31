@@ -44,8 +44,8 @@ Un espace de recherche locale open-source ultra-rapide pour les développeurs Wi
 
 **Téléchargement direct (Recommandé)** : Téléchargez la dernière version depuis [GitHub Releases](https://github.com/turoDog/nasus-find/releases) :
 
-- `nasus-find_0.1.0_x64-setup.exe` (installateur NSIS, prêt à l'emploi en mode espace de travail sans UAC)
-- `nasus-find_0.1.0_x64_en-US.msi` (paquet standard Windows Installer MSI)
+- `nasus-find_0.2.0_x64-setup.exe` (installateur NSIS, prêt à l'emploi en mode espace de travail sans UAC)
+- `nasus-find_0.2.0_x64_en-US.msi` (paquet standard Windows Installer MSI)
 - Pour activer la recherche NTFS sur tout le disque, téléchargez en option `nasus-find-ntfs.exe`, placez-le à côté de l'exécutable principal et cliquez sur « Installer le service disque complet » dans les Paramètres.
 
 **Développement et compilation locale** : Nécessite Windows 10/11, Rust (`rustc` / `cargo`), Visual Studio C++ Build Tools, Node.js (vérifié sur v26+) et WebView2 Runtime (inclus dans Windows 11).
