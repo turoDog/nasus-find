@@ -62,6 +62,7 @@ struct AppState {
     active_shortcut: RwLock<String>,
     dialog_open: Arc<AtomicBool>,
     last_shown_ms: Arc<AtomicU64>,
+    last_maximized: Arc<AtomicBool>,
 }
 
 fn now_epoch_ms() -> u64 {
@@ -76,14 +77,35 @@ fn strip_verbatim_prefix(path: &Path) -> String {
     raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
 }
 
+fn sync_maximized_state(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {
+    let next = window.is_maximized().unwrap_or(false);
+    let state = app.state::<AppState>();
+    let prev = state.last_maximized.swap(next, Ordering::SeqCst);
+    if prev != next {
+        if !state.dialog_open.load(Ordering::Relaxed) {
+            let _ = window.set_always_on_top(!next);
+        }
+        let _ = app.emit("window-maximized", next);
+    }
+    next
+}
+
 fn show_overlay(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        app.state::<AppState>()
+        let state = app.state::<AppState>();
+        state
             .last_shown_ms
             .store(now_epoch_ms(), Ordering::SeqCst);
-        let _ = window.center();
+        let was_visible = window.is_visible().unwrap_or(false);
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        let is_maximized = sync_maximized_state(app, &window);
+        if is_minimized {
+            let _ = window.unminimize();
+        }
+        if !was_visible && !is_maximized {
+            let _ = window.center();
+        }
         let _ = window.show();
-        let _ = window.unminimize();
         let _ = window.set_focus();
         let _ = app.emit("overlay-shown", ());
     }
@@ -99,7 +121,21 @@ fn hide_overlay(app: &AppHandle) {
 fn toggle_overlay(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let is_visible = window.is_visible().unwrap_or(false);
-        if is_visible {
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        if is_visible && !is_minimized {
+            hide_overlay(app);
+        } else {
+            show_overlay(app);
+        }
+    }
+}
+
+fn toggle_overlay_for_hotkey(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let is_visible = window.is_visible().unwrap_or(false);
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        let is_focused = window.is_focused().unwrap_or(false);
+        if is_visible && !is_minimized && is_focused {
             hide_overlay(app);
         } else {
             show_overlay(app);
@@ -1072,7 +1108,9 @@ async fn pick_directory(
     state.last_shown_ms.store(now_epoch_ms(), Ordering::SeqCst);
     state.dialog_open.store(false, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(true);
+        if !window.is_maximized().unwrap_or(false) {
+            let _ = window.set_always_on_top(true);
+        }
         let _ = window.set_focus();
     }
     result
@@ -1090,6 +1128,28 @@ fn get_active_shortcut(state: State<'_, AppState>) -> String {
 #[tauri::command]
 fn hide_window(app: AppHandle) {
     hide_overlay(&app);
+}
+
+#[tauri::command]
+fn is_window_maximized(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_maximized().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn toggle_maximize(app: AppHandle) -> bool {
+    if let Some(window) = app.get_webview_window("main") {
+        let currently_maximized = window.is_maximized().unwrap_or(false);
+        if currently_maximized {
+            let _ = window.unmaximize();
+        } else {
+            let _ = window.set_always_on_top(false);
+            let _ = window.maximize();
+        }
+        return sync_maximized_state(&app, &window);
+    }
+    false
 }
 
 #[tauri::command]
@@ -1192,6 +1252,7 @@ pub fn run() {
         active_shortcut: RwLock::new(initial_shortcut.clone()),
         dialog_open: Arc::new(AtomicBool::new(false)),
         last_shown_ms: Arc::new(AtomicU64::new(now_epoch_ms())),
+        last_maximized: Arc::new(AtomicBool::new(false)),
     };
 
     let single_instance = Arc::new(single_instance);
@@ -1203,7 +1264,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        toggle_overlay(app);
+                        toggle_overlay_for_hotkey(app);
                     }
                 })
                 .build(),
@@ -1217,12 +1278,12 @@ pub fn run() {
                 show_overlay(&wake_handle);
             });
 
-            // Auto-hide floating window on focus loss (when enabled and no native dialog is open).
+            // Auto-hide floating window on focus loss & sync maximized state on resize.
             if let Some(main_win) = app.get_webview_window("main") {
                 let win_handle = handle.clone();
                 let win_ref = main_win.clone();
-                main_win.on_window_event(move |event| {
-                    if let WindowEvent::Focused(false) = event {
+                main_win.on_window_event(move |event| match event {
+                    WindowEvent::Focused(false) => {
                         let state = win_handle.state::<AppState>();
                         let hide_enabled =
                             state.config.read().map(|g| g.hide_on_blur).unwrap_or(true);
@@ -1234,6 +1295,10 @@ pub fn run() {
                             let _ = win_handle.emit("overlay-hidden", ());
                         }
                     }
+                    WindowEvent::Resized(_) => {
+                        let _ = sync_maximized_state(&win_handle, &win_ref);
+                    }
+                    _ => {}
                 });
             }
 
@@ -1372,6 +1437,8 @@ pub fn run() {
             pick_directory,
             get_active_shortcut,
             hide_window,
+            is_window_maximized,
+            toggle_maximize,
             rebuild_index,
             execute_action,
         ])

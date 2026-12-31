@@ -605,3 +605,26 @@ export async function onIndexUpdated(cb: () => void): Promise<UnlistenFn> {
   }
   return listen("index-updated", () => cb());
 }
+
+export async function isWindowMaximized(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  return invoke<boolean>("is_window_maximized");
+}
+
+export async function toggleMaximize(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  return invoke<boolean>("toggle_maximize");
+}
+
+export async function onWindowMaximized(
+  cb: (maximized: boolean) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<boolean>("window-maximized", (event) => cb(Boolean(event.payload)));
+}

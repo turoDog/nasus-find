@@ -19,6 +19,8 @@ import {
   FolderOpen,
   GitBranch,
   History,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   Settings,
   Sparkles,
@@ -32,12 +34,15 @@ import {
   getPreview,
   getSettingsSnapshot,
   hideWindow,
+  isWindowMaximized,
   onIndexUpdated,
   onOverlayHidden,
   onOverlayShown,
+  onWindowMaximized,
   rebuildIndex,
   searchItems,
   setIndexMode,
+  toggleMaximize,
 } from "./api";
 import {
   applyAppearanceToDom,
@@ -363,6 +368,7 @@ export default function App() {
   const msg = useMemo(() => getMessages(appearance.language), [appearance.language]);
 
   const [overlayHidden, setOverlayHidden] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -548,10 +554,12 @@ export default function App() {
     void refreshStats();
     void refreshSettings();
     void getActiveShortcut().then(setShortcutLabel).catch(() => {});
+    void isWindowMaximized().then(setIsMaximized).catch(() => {});
 
     let unlistenShown: (() => void) | undefined;
     let unlistenHidden: (() => void) | undefined;
     let unlistenIndex: (() => void) | undefined;
+    let unlistenMaximized: (() => void) | undefined;
 
     void onOverlayShown(() => {
       setOverlayHidden(false);
@@ -567,6 +575,12 @@ export default function App() {
       unlistenHidden = fn;
     });
 
+    void onWindowMaximized((maximized) => {
+      setIsMaximized(maximized);
+    }).then((fn) => {
+      unlistenMaximized = fn;
+    });
+
     void onIndexUpdated(() => {
       previewCacheRef.current.clear();
       void refreshStats();
@@ -579,6 +593,7 @@ export default function App() {
       unlistenShown?.();
       unlistenHidden?.();
       unlistenIndex?.();
+      unlistenMaximized?.();
     };
   }, [refreshStats, refreshSettings]);
 
@@ -1461,13 +1476,13 @@ export default function App() {
               className="flex-1 min-w-0 flex items-center gap-2.5"
             >
               <span
-                className="text-[14.5px] font-semibold tracking-[-0.01em]"
+                className="pointer-events-none text-[14.5px] font-semibold tracking-[-0.01em]"
                 style={{ color: "var(--text-primary)" }}
               >
                 nasus-find
               </span>
               <span
-                className="text-[12.5px]"
+                className="pointer-events-none text-[12.5px]"
                 style={{ color: "var(--text-muted)" }}
               >
                 · {msg.settingsTitle}
@@ -1611,6 +1626,24 @@ export default function App() {
               }}
             >
               <Settings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void toggleMaximize()
+                  .then((next) => setIsMaximized((prev) => (typeof next === "boolean" ? next : !prev)))
+                  .catch(() => {});
+              }}
+              title={msg.maximizeTooltip(isMaximized)}
+              aria-label={msg.maximizeTooltip(isMaximized)}
+              className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {isMaximized ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" />
+              )}
             </button>
             <button
               type="button"

@@ -33,6 +33,7 @@ export interface Messages {
   settingsTooltip: string;
   themeTooltip: (isDark: boolean) => string;
   reindexTooltip: string;
+  maximizeTooltip: (isMaximized: boolean) => string;
   hideTooltip: string;
 
   // Empty states
@@ -243,6 +244,8 @@ const ZH: Messages = {
   settingsTooltip: "外观、索引目录与偏好设置 (Ctrl+,)",
   themeTooltip: (isDark) => (isDark ? "切换至浅色外观" : "切换至深色外观"),
   reindexTooltip: "重新构建索引 (F5)",
+  maximizeTooltip: (isMaximized) =>
+    isMaximized ? "还原窗口大小" : "最大化窗口（可双击顶栏）",
   hideTooltip: "隐藏窗口 (Esc)",
 
   emptyFtsIndexing: "正在构建全文正文索引...",
@@ -486,6 +489,8 @@ const EN: Messages = {
   settingsTooltip: "Appearance, indexing & preferences (Ctrl+,)",
   themeTooltip: (isDark) => (isDark ? "Switch to Light mode" : "Switch to Dark mode"),
   reindexTooltip: "Rebuild index (F5)",
+  maximizeTooltip: (isMaximized) =>
+    isMaximized ? "Restore window size" : "Maximize window (or double-click header)",
   hideTooltip: "Hide window (Esc)",
 
   emptyFtsIndexing: "Building full-text index...",
