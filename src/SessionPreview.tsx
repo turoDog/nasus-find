@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import type { Messages } from "./i18n";
 import {
+  compileHighlightRegex,
   extractHighlightTerms,
   renderHighlightedLine,
   renderQueryHighlight,
@@ -74,7 +75,7 @@ function formatShortTimestamp(ts: string | null): string {
   return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export function SessionPreview({
+export const SessionPreview = memo(function SessionPreview({
   messages,
   toolSource,
   truncated,
@@ -90,9 +91,21 @@ export function SessionPreview({
   onCopyText: (text: string, label: string) => void;
 }) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const highlightTerms = useMemo(
-    () => (highlightQuery ? extractHighlightTerms(highlightQuery) : []),
+  const highlightRegex = useMemo(
+    () =>
+      highlightQuery
+        ? compileHighlightRegex(extractHighlightTerms(highlightQuery))
+        : null,
     [highlightQuery]
+  );
+  const parsedMessages = useMemo(
+    () =>
+      messages.map((item) => ({
+        item,
+        blocks: splitMarkdownBlocks(item.content),
+        tsText: formatShortTimestamp(item.timestamp),
+      })),
+    [messages]
   );
 
   const handleCopy = (key: string, text: string, label: string) => {
@@ -105,11 +118,9 @@ export function SessionPreview({
 
   return (
     <div className="space-y-4">
-      {messages.map((item, idx) => {
+      {parsedMessages.map(({ item, blocks, tsText }, idx) => {
         const isUser = item.role === "user";
-        const blocks = splitMarkdownBlocks(item.content);
         const msgKey = `msg-${idx}`;
-        const tsText = formatShortTimestamp(item.timestamp);
 
         return (
           <article
@@ -165,8 +176,8 @@ export function SessionPreview({
                       className="whitespace-pre-wrap break-words"
                       style={{ color: "var(--text-primary)" }}
                     >
-                      {highlightTerms.length > 0
-                        ? renderQueryHighlight(blk.value, highlightTerms)
+                      {highlightRegex
+                        ? renderQueryHighlight(blk.value, highlightRegex)
                         : blk.value}
                     </p>
                   );
@@ -244,4 +255,4 @@ export function SessionPreview({
       )}
     </div>
   );
-}
+});

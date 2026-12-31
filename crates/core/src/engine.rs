@@ -1,9 +1,12 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::compact::{FileIndex, IndexMemoryStats, NodeInsertMeta, NO_PARENT};
+use crate::compact::{CompactNode, FileIndex, IndexMemoryStats, NodeInsertMeta, NO_PARENT};
 use crate::fs_scanner::entry_from_path;
 use crate::matcher::{cmp_name_with_lower, score_entry, ParsedQuery, PreparedCompactQuery};
 use crate::model::{EngineStats, IndexedEntry, ItemKind, SearchResponse, SearchResult};
@@ -18,11 +21,82 @@ enum CandidateRef {
     Session(usize),
 }
 
+const INLINE_NAME_CAP: usize = 40;
+
+/// Stack-allocated lowercase filename for <= 40-byte ASCII names (zero heap alloc during Top-K scan).
+#[derive(Debug, Eq, PartialEq)]
+enum TopKName {
+    Inline { buf: [u8; INLINE_NAME_CAP], len: u8 },
+    Heap(Box<str>),
+}
+
+impl TopKName {
+    #[inline]
+    fn from_name(name: &str, has_non_ascii: bool) -> Self {
+        if !has_non_ascii && name.len() <= INLINE_NAME_CAP {
+            let mut buf = [0u8; INLINE_NAME_CAP];
+            for (dst, &src) in buf.iter_mut().zip(name.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            Self::Inline {
+                buf,
+                len: name.len() as u8,
+            }
+        } else {
+            Self::Heap(name.to_lowercase().into_boxed_str())
+        }
+    }
+
+    #[inline]
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len as usize],
+            Self::Heap(s) => s.as_bytes(),
+        }
+    }
+
+    #[inline]
+    fn cmp_raw_name(&self, name: &str, has_non_ascii: bool) -> Ordering {
+        match self {
+            Self::Inline { buf, len } if !has_non_ascii => {
+                let ob = &buf[..*len as usize];
+                for (&a, &b) in name.as_bytes().iter().zip(ob.iter()) {
+                    let ord = a.to_ascii_lowercase().cmp(&b);
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                name.len().cmp(&ob.len())
+            }
+            Self::Inline { buf, len } => {
+                let s = std::str::from_utf8(&buf[..*len as usize]).unwrap_or("");
+                cmp_name_with_lower(name, has_non_ascii, s)
+            }
+            Self::Heap(s) => cmp_name_with_lower(name, has_non_ascii, s),
+        }
+    }
+}
+
+impl Ord for TopKName {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        // UTF-8 byte lexicographical order is identical to Unicode scalar order.
+        self.as_bytes().cmp(other.as_bytes())
+    }
+}
+
+impl PartialOrd for TopKName {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 struct TopKItem {
     score: i32,
     modified_secs: u64,
-    name_lower: String,
+    name_lower: TopKName,
     source: CandidateRef,
     reason: &'static str,
 }
@@ -46,6 +120,194 @@ impl PartialOrd for TopKItem {
 
 const PARALLEL_SCAN_THRESHOLD: usize = 32_768;
 
+struct ScanTask {
+    files: Arc<FileIndex>,
+    prepared: Arc<PreparedCompactQuery>,
+    frecency_by_node: Arc<HashMap<u32, u32>>,
+    full_disk: bool,
+    cap: usize,
+    start_idx: usize,
+    end_idx: usize,
+    result_tx: mpsc::Sender<BinaryHeap<TopKItem>>,
+}
+
+/// Persistent, zero-`unsafe` worker pool for parallel Top-K scans over large indexes.
+/// Eliminates per-keystroke OS thread creation overhead and cleanly shuts down on Drop.
+struct ScanPool {
+    num_threads: usize,
+    queue: Arc<(Mutex<VecDeque<ScanTask>>, Condvar)>,
+    shutdown: Arc<AtomicBool>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for ScanPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScanPool")
+            .field("num_threads", &self.num_threads)
+            .finish()
+    }
+}
+
+impl ScanPool {
+    fn new(total_threads: usize) -> Self {
+        let total = total_threads.clamp(1, 8);
+        let worker_count = total.saturating_sub(1);
+        let queue = Arc::new((Mutex::new(VecDeque::<ScanTask>::new()), Condvar::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::with_capacity(worker_count);
+
+        for idx in 0..worker_count {
+            let q = Arc::clone(&queue);
+            let stop = Arc::clone(&shutdown);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name(format!("nasus-scan-{idx}"))
+                .spawn(move || loop {
+                    let task = {
+                        let (lock, cvar) = &*q;
+                        let mut guard = match lock.lock() {
+                            Ok(g) => g,
+                            Err(_) => return,
+                        };
+                        while guard.is_empty() && !stop.load(AtomicOrdering::Acquire) {
+                            guard = match cvar.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        if guard.is_empty() && stop.load(AtomicOrdering::Acquire) {
+                            return;
+                        }
+                        guard.pop_front()
+                    };
+
+                    if let Some(task) = task {
+                        let heap = scan_node_slice(
+                            &task.files,
+                            &task.prepared,
+                            &task.frecency_by_node,
+                            task.full_disk,
+                            task.start_idx,
+                            &task.files.nodes[task.start_idx..task.end_idx],
+                            task.cap,
+                        );
+                        let tx = task.result_tx;
+                        // Release Arc clones BEFORE signaling completion so SearchEngine retains
+                        // exclusive Arc ownership (strong_count == 1) once search_parsed returns.
+                        drop(task.files);
+                        drop(task.prepared);
+                        drop(task.frecency_by_node);
+                        let _ = tx.send(heap);
+                    }
+                })
+            {
+                workers.push(handle);
+            }
+        }
+
+        Self {
+            num_threads: workers.len() + 1,
+            queue,
+            shutdown,
+            workers,
+        }
+    }
+
+    fn scan_parallel(
+        &self,
+        files: &Arc<FileIndex>,
+        prepared: Arc<PreparedCompactQuery>,
+        frecency_by_node: &Arc<HashMap<u32, u32>>,
+        full_disk: bool,
+        cap: usize,
+    ) -> BinaryHeap<TopKItem> {
+        let total_nodes = files.nodes.len();
+        let num_chunks = self.num_threads.min(total_nodes.div_ceil(8_192)).max(1);
+        if num_chunks <= 1 {
+            return scan_node_slice(
+                files,
+                &prepared,
+                frecency_by_node,
+                full_disk,
+                0,
+                &files.nodes,
+                cap,
+            );
+        }
+
+        let chunk_size = total_nodes.div_ceil(num_chunks);
+        let first_end = chunk_size.min(total_nodes);
+        let (tx, rx) = mpsc::channel();
+        let mut dispatched = 0usize;
+
+        {
+            let (lock, cvar) = &*self.queue;
+            if let Ok(mut guard) = lock.lock() {
+                let mut start = first_end;
+                while start < total_nodes {
+                    let end = (start + chunk_size).min(total_nodes);
+                    guard.push_back(ScanTask {
+                        files: Arc::clone(files),
+                        prepared: Arc::clone(&prepared),
+                        frecency_by_node: Arc::clone(frecency_by_node),
+                        full_disk,
+                        cap,
+                        start_idx: start,
+                        end_idx: end,
+                        result_tx: tx.clone(),
+                    });
+                    dispatched += 1;
+                    start = end;
+                }
+                if dispatched > 0 {
+                    cvar.notify_all();
+                }
+            }
+        }
+        drop(tx);
+
+        // Scan chunk 0 directly on the calling thread instead of leaving it idle.
+        let mut heap = scan_node_slice(
+            files,
+            &prepared,
+            frecency_by_node,
+            full_disk,
+            0,
+            &files.nodes[..first_end],
+            cap,
+        );
+
+        for _ in 0..dispatched {
+            if let Ok(partial) = rx.recv() {
+                for item in partial {
+                    if heap.len() < cap {
+                        heap.push(item);
+                    } else if let Some(worst) = heap.peek() {
+                        if item < *worst {
+                            heap.pop();
+                            heap.push(item);
+                        }
+                    }
+                }
+            }
+        }
+
+        heap
+    }
+}
+
+impl Drop for ScanPool {
+    fn drop(&mut self) {
+        self.shutdown.store(true, AtomicOrdering::Release);
+        let (lock, cvar) = &*self.queue;
+        if let Ok(_guard) = lock.lock() {
+            cvar.notify_all();
+        }
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
 #[inline]
 fn push_bounded<'a>(
     heap: &mut BinaryHeap<TopKItem>,
@@ -58,15 +320,14 @@ fn push_bounded<'a>(
 ) {
     if heap.len() == cap {
         if let Some(worst) = heap.peek() {
-            if score < worst.score
-                || (score == worst.score && modified_secs < worst.modified_secs)
+            if score < worst.score || (score == worst.score && modified_secs < worst.modified_secs)
             {
                 return;
             }
             let (name, has_non_ascii) = get_name();
             if score == worst.score
                 && modified_secs == worst.modified_secs
-                && cmp_name_with_lower(name, has_non_ascii, &worst.name_lower) != Ordering::Less
+                && worst.name_lower.cmp_raw_name(name, has_non_ascii) != Ordering::Less
             {
                 return;
             }
@@ -74,7 +335,7 @@ fn push_bounded<'a>(
             heap.push(TopKItem {
                 score,
                 modified_secs,
-                name_lower: name.to_lowercase(),
+                name_lower: TopKName::from_name(name, has_non_ascii),
                 source,
                 reason,
             });
@@ -82,11 +343,11 @@ fn push_bounded<'a>(
         }
     }
 
-    let (name, _) = get_name();
+    let (name, has_non_ascii) = get_name();
     heap.push(TopKItem {
         score,
         modified_secs,
-        name_lower: name.to_lowercase(),
+        name_lower: TopKName::from_name(name, has_non_ascii),
         source,
         reason,
     });
@@ -98,21 +359,80 @@ fn scan_node_slice(
     frecency_by_node: &HashMap<u32, u32>,
     full_disk: bool,
     start_idx: usize,
-    slice: &[crate::compact::CompactNode],
+    slice: &[CompactNode],
     cap: usize,
 ) -> BinaryHeap<TopKItem> {
     let mut heap = BinaryHeap::with_capacity(cap + 1);
     let mut scratch = String::with_capacity(128);
     let has_frecency = !frecency_by_node.is_empty();
 
+    if prepared.is_empty_query() {
+        let mut min_score = i32::MIN;
+        let mut min_mod = 0u64;
+        for (offset, node) in slice.iter().enumerate() {
+            if !node.is_searchable() {
+                continue;
+            }
+            let node_id = (start_idx + offset) as u32;
+            let hits = if has_frecency {
+                frecency_by_node.get(&node_id).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let frecency_bonus = (hits.saturating_mul(45)).min(450) as i32;
+            let kind_bonus = match node.kind() {
+                ItemKind::Project => 90,
+                ItemKind::File => 15,
+                ItemKind::Directory => 0,
+                ItemKind::AiSession => 55,
+            };
+            let workspace_bonus = if full_disk && node.is_workspace() {
+                140
+            } else {
+                0
+            };
+            let score = 200 + kind_bonus + workspace_bonus + frecency_bonus
+                - node.noise_penalty()
+                - (node.depth as i32).min(15) * 4;
+            let mod_secs = node.modified_secs as u64;
+            if score < min_score || (score == min_score && mod_secs < min_mod) {
+                continue;
+            }
+            let reason = if hits > 0 {
+                "高频访问"
+            } else if node.kind() == ItemKind::Project {
+                "Git 仓库"
+            } else {
+                "最近索引"
+            };
+            push_bounded(
+                &mut heap,
+                cap,
+                score,
+                mod_secs,
+                || (files.node_name(node), node.has_non_ascii()),
+                CandidateRef::File(node_id),
+                reason,
+            );
+            if heap.len() == cap {
+                if let Some(worst) = heap.peek() {
+                    min_score = worst.score;
+                    min_mod = worst.modified_secs;
+                }
+            }
+        }
+        return heap;
+    }
+
     if let Some(fast_mask) = prepared.fast_char_mask {
         let masks = &files.char_masks[start_idx..start_idx + slice.len()];
+        let need_non_ascii = prepared.require_non_ascii_name;
         for (offset, &mask) in masks.iter().enumerate() {
             if (mask & fast_mask) != fast_mask {
                 continue;
             }
             let node = &slice[offset];
-            if !node.is_searchable() {
+            if !node.is_searchable() || (need_non_ascii && !node.has_non_ascii()) {
                 continue;
             }
             let node_id = (start_idx + offset) as u32;
@@ -130,6 +450,34 @@ fn scan_node_slice(
                     score,
                     node.modified_secs as u64,
                     || (files.node_name(node), node.has_non_ascii()),
+                    CandidateRef::File(node_id),
+                    reason,
+                );
+            }
+        }
+        return heap;
+    }
+
+    if prepared.require_non_ascii_name {
+        for (offset, node) in slice.iter().enumerate() {
+            if !node.has_non_ascii() || !node.is_searchable() {
+                continue;
+            }
+            let node_id = (start_idx + offset) as u32;
+            let hits = if has_frecency {
+                frecency_by_node.get(&node_id).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            if let Some((score, reason)) =
+                prepared.score_node(files, node_id, node, hits, full_disk, &mut scratch)
+            {
+                push_bounded(
+                    &mut heap,
+                    cap,
+                    score,
+                    node.modified_secs as u64,
+                    || (files.node_name(node), true),
                     CandidateRef::File(node_id),
                     reason,
                 );
@@ -167,11 +515,12 @@ fn scan_node_slice(
 
 #[derive(Debug, Default)]
 pub struct SearchEngine {
-    files: FileIndex,
+    files: Arc<FileIndex>,
     sessions: Vec<IndexedEntry>,
     session_path_to_idx: HashMap<String, usize>,
-    frecency: HashMap<String, u32>,
-    frecency_by_node: HashMap<u32, u32>,
+    frecency: Arc<HashMap<String, u32>>,
+    frecency_by_node: Arc<HashMap<u32, u32>>,
+    scan_pool: OnceLock<ScanPool>,
     roots: Vec<String>,
     full_disk_mode: bool,
     ntfs_connected: bool,
@@ -202,13 +551,14 @@ impl SearchEngine {
 
     pub fn apply_usn_deltas(&mut self, deltas: &[UsnDeltaRecord]) -> usize {
         let mut applied = 0;
+        let files_mut = Arc::make_mut(&mut self.files);
         for delta in deltas {
-            if self.files.apply_usn_delta(delta) {
+            if files_mut.apply_usn_delta(delta) {
                 applied += 1;
             }
         }
         if applied > 0 {
-            if let Some(old_to_new) = self.files.maybe_auto_compact() {
+            if let Some(old_to_new) = files_mut.maybe_auto_compact() {
                 self.remap_frecency_nodes(&old_to_new);
             }
         }
@@ -232,12 +582,25 @@ impl SearchEngine {
             self.session_path_to_idx.insert(s.path_lower.clone(), idx);
         }
 
-        self.files = files;
+        self.files = Arc::new(files);
         self.sessions = sessions;
         self.roots = roots;
         self.last_indexed_ms = elapsed_ms;
         self.indexing = false;
         self.rebuild_frecency_node_map();
+        if self.files.nodes.len() >= PARALLEL_SCAN_THRESHOLD {
+            let _ = self.ensure_scan_pool();
+        }
+    }
+
+    fn ensure_scan_pool(&self) -> &ScanPool {
+        self.scan_pool.get_or_init(|| {
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(1, 8);
+            ScanPool::new(threads)
+        })
     }
 
     /// Compatibility ingestion API: splits file/project entries into compact `FileIndex`
@@ -285,18 +648,19 @@ impl SearchEngine {
         }
 
         let key = entry.path_lower.clone();
-        if let Some(node_id) = self.files.upsert_path_fields(
+        let is_ws = !self.full_disk_mode;
+        if let Some(node_id) = Arc::make_mut(&mut self.files).upsert_path_fields(
             Path::new(&entry.path),
             NodeInsertMeta {
                 kind: entry.kind,
                 size_bytes: entry.size_bytes,
                 modified_secs: entry.modified_secs,
                 volume_id: 0,
-                is_workspace: !self.full_disk_mode,
+                is_workspace: is_ws,
             },
         ) {
             if let Some(&hits) = self.frecency.get(&key) {
-                self.frecency_by_node.insert(node_id, hits);
+                Arc::make_mut(&mut self.frecency_by_node).insert(node_id, hits);
             }
         }
     }
@@ -319,58 +683,70 @@ impl SearchEngine {
             return;
         }
 
-        if self.files.remove_path(path) {
-            if let Some(old_to_new) = self.files.maybe_auto_compact() {
+        let files_mut = Arc::make_mut(&mut self.files);
+        if files_mut.remove_path(path) {
+            if let Some(old_to_new) = files_mut.maybe_auto_compact() {
                 self.remap_frecency_nodes(&old_to_new);
             }
         }
     }
 
     pub fn compact_files(&mut self) {
-        let old_to_new = self.files.compact();
+        let old_to_new = Arc::make_mut(&mut self.files).compact();
         self.remap_frecency_nodes(&old_to_new);
     }
 
     fn remap_frecency_nodes(&mut self, old_to_new: &[u32]) {
         let mut remapped = HashMap::with_capacity(self.frecency_by_node.len());
-        for (old_id, hits) in self.frecency_by_node.drain() {
+        for (&old_id, &hits) in self.frecency_by_node.iter() {
             if let Some(&new_id) = old_to_new.get(old_id as usize) {
                 if new_id != NO_PARENT {
                     remapped.insert(new_id, hits);
                 }
             }
         }
-        self.frecency_by_node = remapped;
+        self.frecency_by_node = Arc::new(remapped);
     }
 
     fn rebuild_frecency_node_map(&mut self) {
-        self.frecency_by_node = self.files.resolve_frecency_batch(&self.frecency);
+        self.frecency_by_node = Arc::new(self.files.resolve_frecency_batch(&self.frecency));
     }
 
     pub fn record_open(&mut self, path: &str) {
         let key = path.replace('\\', "/").to_lowercase();
-        let count = self.frecency.entry(key).or_insert(0);
-        *count = count.saturating_add(1);
-        let new_hits = *count;
+        let new_hits = {
+            let count = Arc::make_mut(&mut self.frecency).entry(key).or_insert(0);
+            *count = count.saturating_add(1);
+            *count
+        };
 
         if let Some(node_id) = self.files.find_node_by_path(Path::new(path)) {
-            self.frecency_by_node.insert(node_id, new_hits);
+            Arc::make_mut(&mut self.frecency_by_node).insert(node_id, new_hits);
         }
     }
 
     pub fn load_frecency(&mut self, hits: HashMap<String, u32>) {
-        self.frecency = hits;
+        self.frecency = Arc::new(hits);
         self.rebuild_frecency_node_map();
     }
 
+    pub fn frecency(&self) -> &HashMap<String, u32> {
+        &self.frecency
+    }
+
+    /// O(1) zero-copy shared snapshot of the frecency map for lock-free FTS/async persistence.
+    pub fn frecency_arc(&self) -> Arc<HashMap<String, u32>> {
+        Arc::clone(&self.frecency)
+    }
+
     pub fn export_frecency(&self) -> HashMap<String, u32> {
-        self.frecency.clone()
+        (*self.frecency).clone()
     }
 
     pub fn clear_frecency(&mut self) -> usize {
         let removed = self.frecency.len();
-        self.frecency.clear();
-        self.frecency_by_node.clear();
+        self.frecency = Arc::new(HashMap::new());
+        self.frecency_by_node = Arc::new(HashMap::new());
         removed
     }
 
@@ -388,7 +764,7 @@ impl SearchEngine {
         self.search_parsed(&parsed, limit)
     }
 
-    fn search_parsed(&self, parsed: &ParsedQuery, limit: usize) -> SearchResponse {
+    pub fn search_parsed(&self, parsed: &ParsedQuery, limit: usize) -> SearchResponse {
         let started = Instant::now();
         let cap = if limit == 0 {
             DEFAULT_RESULT_LIMIT
@@ -398,21 +774,12 @@ impl SearchEngine {
 
         let mut heap: BinaryHeap<TopKItem> = BinaryHeap::with_capacity(cap + 1);
 
-        // 1. Hot scan over compact 32-byte file/dir/project nodes (parallelized for large indexes).
+        // 1. Hot scan over compact 32-byte file/dir/project nodes (persistent pool for large indexes).
         if !self.files.is_empty() {
             let prepared = PreparedCompactQuery::new(&self.files, parsed);
             if !prepared.skip_files_entirely {
                 let nodes = &self.files.nodes;
-                let num_threads = if nodes.len() >= PARALLEL_SCAN_THRESHOLD {
-                    std::thread::available_parallelism()
-                        .map(|n| n.get())
-                        .unwrap_or(4)
-                        .clamp(1, 8)
-                } else {
-                    1
-                };
-
-                if num_threads <= 1 {
+                if nodes.len() < PARALLEL_SCAN_THRESHOLD {
                     heap = scan_node_slice(
                         &self.files,
                         &prepared,
@@ -423,57 +790,21 @@ impl SearchEngine {
                         cap,
                     );
                 } else {
-                    let chunk_size = nodes.len().div_ceil(num_threads);
-                    let files_ref = &self.files;
-                    let prepared_ref = &prepared;
-                    let frecency_ref = &self.frecency_by_node;
-                    let full_disk = self.full_disk_mode;
-
-                    let partials: Vec<BinaryHeap<TopKItem>> = std::thread::scope(|s| {
-                        let mut handles = Vec::with_capacity(num_threads);
-                        for (chunk_idx, chunk) in nodes.chunks(chunk_size).enumerate() {
-                            let start_idx = chunk_idx * chunk_size;
-                            handles.push(s.spawn(move || {
-                                scan_node_slice(
-                                    files_ref,
-                                    prepared_ref,
-                                    frecency_ref,
-                                    full_disk,
-                                    start_idx,
-                                    chunk,
-                                    cap,
-                                )
-                            }));
-                        }
-                        handles
-                            .into_iter()
-                            .filter_map(|h| h.join().ok())
-                            .collect()
-                    });
-
-                    for partial in partials {
-                        for item in partial {
-                            if heap.len() < cap {
-                                heap.push(item);
-                            } else if let Some(worst) = heap.peek() {
-                                if item < *worst {
-                                    heap.pop();
-                                    heap.push(item);
-                                }
-                            }
-                        }
-                    }
+                    let pool = self.ensure_scan_pool();
+                    heap = pool.scan_parallel(
+                        &self.files,
+                        Arc::new(prepared),
+                        &self.frecency_by_node,
+                        self.full_disk_mode,
+                        cap,
+                    );
                 }
             }
         }
 
         // 2. Scan separate AI sessions pool (typically < 2,000 entries).
         for (idx, session) in self.sessions.iter().enumerate() {
-            let hits = self
-                .frecency
-                .get(&session.path_lower)
-                .copied()
-                .unwrap_or(0);
+            let hits = self.frecency.get(&session.path_lower).copied().unwrap_or(0);
             if let Some((score, reason)) = score_entry(session, parsed, hits) {
                 push_bounded(
                     &mut heap,

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import type { Messages } from "./i18n";
 import { renderHighlightedLine } from "./syntax";
@@ -190,7 +190,7 @@ function renderInline(text: string): ReactNode[] {
   return parts;
 }
 
-export function MarkdownPreview({
+export const MarkdownPreview = memo(function MarkdownPreview({
   content,
   truncated,
   msg,
@@ -202,7 +202,7 @@ export function MarkdownPreview({
   onCopyText: (text: string, label: string) => void;
 }) {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
-  const blocks = parseMarkdownBlocks(content);
+  const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
 
   const handleCopyCode = (idx: number, code: string) => {
     onCopyText(code, msg.toastCopiedCode);
@@ -365,4 +365,4 @@ export function MarkdownPreview({
       )}
     </div>
   );
-}
+});

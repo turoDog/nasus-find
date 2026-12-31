@@ -24,8 +24,8 @@ use windows_sys::Win32::System::Pipes::{
 };
 
 use crate::ntfs::{
-    enumerate_fixed_ntfs_volumes, poll_usn_journal_once, query_usn_journal, scan_volume_mft,
-    DiscoveredVolume, UsnPollOutcome,
+    enumerate_fixed_ntfs_volumes, query_usn_journal, scan_volume_mft, DiscoveredVolume,
+    UsnPollOutcome, UsnVolumePoller,
 };
 
 /// SDDL granting SYSTEM + Administrators full control and local Authenticated Users read/write.
@@ -245,7 +245,7 @@ fn handle_client(mut stream: PipeStream, stop: Arc<AtomicBool>) {
                 return;
             }
 
-            let mut active_vols: Vec<(DiscoveredVolume, u64, i64)> = Vec::new();
+            let mut pollers: Vec<UsnVolumePoller> = Vec::new();
 
             for vol in discovered {
                 if stop.load(Ordering::Relaxed) {
@@ -283,7 +283,12 @@ fn handle_client(mut stream: PipeStream, stop: Arc<AtomicBool>) {
                         {
                             return;
                         }
-                        active_vols.push((vol, vol_info.journal_id, vol_info.next_usn));
+                        pollers.push(UsnVolumePoller::new(
+                            vol_info.volume_id,
+                            vol.drive_letter,
+                            vol_info.journal_id,
+                            vol_info.next_usn,
+                        ));
                     }
                     Err(err) => {
                         let _ = write_frame(&mut stream, &PipeMessage::Error { message: err });
@@ -299,14 +304,9 @@ fn handle_client(mut stream: PipeStream, stop: Arc<AtomicBool>) {
                     break;
                 }
 
-                for (vol, journal_id, next_usn) in &mut active_vols {
-                    match poll_usn_journal_once(vol.drive_letter, vol.volume_id, *journal_id, *next_usn)
-                    {
-                        Ok(UsnPollOutcome::Deltas {
-                            next_usn: updated_usn,
-                            deltas,
-                        }) => {
-                            *next_usn = updated_usn;
+                for poller in &mut pollers {
+                    match poller.poll_once() {
+                        Ok(UsnPollOutcome::Deltas(deltas)) => {
                             if !deltas.is_empty()
                                 && write_frame(&mut stream, &PipeMessage::UsnDeltaBatch(deltas))
                                     .is_err()
@@ -318,7 +318,7 @@ fn handle_client(mut stream: PipeStream, stop: Arc<AtomicBool>) {
                             if write_frame(
                                 &mut stream,
                                 &PipeMessage::JournalReset {
-                                    volume_id: vol.volume_id,
+                                    volume_id: poller.volume_id(),
                                     reason,
                                 },
                             )

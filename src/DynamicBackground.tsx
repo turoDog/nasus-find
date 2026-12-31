@@ -333,14 +333,45 @@ function drawGlassBead(
   ctx.restore();
 }
 
+function createRadialSprite(
+  size: number,
+  stops: Array<[number, string]>
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const g = c.getContext("2d");
+  if (!g) return null;
+  const half = size * 0.5;
+  const grad = g.createRadialGradient(half, half, 0, half, half, half);
+  for (const [offset, color] of stops) {
+    grad.addColorStop(offset, color);
+  }
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  return c;
+}
+
 export function DynamicBackground({
   effect,
   theme,
+  paused = false,
 }: {
   effect: DynamicBgEffect;
   theme: ResolvedTheme;
+  paused?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pausedRef = useRef(paused);
+  const wakeRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+    if (!paused) {
+      wakeRef.current?.();
+    }
+  }, [paused]);
 
   useEffect(() => {
     if (effect === "off") return;
@@ -826,11 +857,132 @@ export function DynamicBackground({
       }
     };
 
+    // Pre-baked offscreen radial glow sprites (eliminates 60--190 createRadialGradient
+    // allocations per animation frame while preserving identical soft optical falloff).
+    const snowFlakeSprite =
+      effect === "snow"
+        ? createRadialSprite(
+            48,
+            isDark
+              ? [
+                  [0, "rgba(236, 245, 255, 1)"],
+                  [0.55, "rgba(236, 245, 255, 0.55)"],
+                  [1, "rgba(236, 245, 255, 0)"],
+                ]
+              : [
+                  [0, "rgba(255, 255, 255, 1)"],
+                  [0.45, "rgba(136, 174, 222, 0.55)"],
+                  [1, "rgba(136, 174, 222, 0)"],
+                ]
+          )
+        : null;
+    const snowPillowSprite =
+      effect === "snow"
+        ? createRadialSprite(
+            48,
+            isDark
+              ? [
+                  [0, "rgba(248, 252, 255, 1)"],
+                  [0.55, "rgba(222, 240, 255, 0.48)"],
+                  [1, "rgba(222, 240, 255, 0)"],
+                ]
+              : [
+                  [0, "rgba(255, 255, 255, 1)"],
+                  [0.6, "rgba(176, 206, 240, 0.42)"],
+                  [1, "rgba(176, 206, 240, 0)"],
+                ]
+          )
+        : null;
+    const snowSparkleSprite =
+      effect === "snow"
+        ? createRadialSprite(
+            48,
+            [
+              [0, "rgba(255, 255, 255, 1)"],
+              [0.45, isDark ? "rgba(204, 232, 255, 0.55)" : "rgba(128, 172, 226, 0.55)"],
+              [1, "rgba(204, 232, 255, 0)"],
+            ]
+          )
+        : null;
+    const snowMistSprite =
+      effect === "snow"
+        ? createRadialSprite(
+            48,
+            [
+              [0, isDark ? "rgba(242, 249, 255, 1)" : "rgba(130, 168, 214, 0.85)"],
+              [1, "rgba(242, 249, 255, 0)"],
+            ]
+          )
+        : null;
+
+    const starSprites = new Map<string, HTMLCanvasElement>();
+    if (effect === "meteor") {
+      for (const s of stars) {
+        if (!starSprites.has(s.hue)) {
+          const sp = createRadialSprite(32, [
+            [0, `rgba(${s.hue}, 1)`],
+            [1, `rgba(${s.hue}, 0)`],
+          ]);
+          if (sp) starSprites.set(s.hue, sp);
+        }
+      }
+    }
+
+    const fireflySprites: Record<string, HTMLCanvasElement | null> = {};
+    if (effect === "firefly") {
+      if (isDark) {
+        fireflySprites["dark-warm-bokeh"] = createRadialSprite(64, [
+          [0, "rgba(255, 253, 232, 0.58)"],
+          [0.2, "rgba(250, 232, 152, 0.42)"],
+          [0.55, "rgba(226, 212, 128, 0.16)"],
+          [1, "rgba(226, 212, 128, 0)"],
+        ]);
+        fireflySprites["dark-warm-sharp"] = createRadialSprite(64, [
+          [0, "rgba(255, 253, 232, 1)"],
+          [0.2, "rgba(250, 232, 152, 0.68)"],
+          [0.55, "rgba(226, 212, 128, 0.22)"],
+          [1, "rgba(226, 212, 128, 0)"],
+        ]);
+        fireflySprites["dark-cool-bokeh"] = createRadialSprite(64, [
+          [0, "rgba(255, 253, 232, 0.58)"],
+          [0.2, "rgba(232, 248, 178, 0.42)"],
+          [0.55, "rgba(202, 232, 148, 0.16)"],
+          [1, "rgba(202, 232, 148, 0)"],
+        ]);
+        fireflySprites["dark-cool-sharp"] = createRadialSprite(64, [
+          [0, "rgba(255, 253, 232, 1)"],
+          [0.2, "rgba(232, 248, 178, 0.68)"],
+          [0.55, "rgba(202, 232, 148, 0.22)"],
+          [1, "rgba(202, 232, 148, 0)"],
+        ]);
+      } else {
+        const palettes = [
+          { key: "p0", core: "154, 198, 72", mid: "184, 220, 114", outer: "198, 230, 140" },
+          { key: "p1", core: "228, 162, 86", mid: "242, 194, 134", outer: "246, 210, 162" },
+          { key: "p2", core: "108, 176, 220", mid: "148, 204, 236", outer: "178, 220, 244" },
+        ];
+        for (const p of palettes) {
+          fireflySprites[`light-${p.key}-bokeh`] = createRadialSprite(64, [
+            [0, `rgba(${p.core}, 0.26)`],
+            [0.25, `rgba(${p.mid}, 0.22)`],
+            [0.62, `rgba(${p.outer}, 0.11)`],
+            [1, `rgba(${p.outer}, 0)`],
+          ]);
+          fireflySprites[`light-${p.key}-sharp`] = createRadialSprite(64, [
+            [0, `rgba(${p.core}, 0.52)`],
+            [0.25, `rgba(${p.mid}, 0.34)`],
+            [0.62, `rgba(${p.outer}, 0.14)`],
+            [1, `rgba(${p.outer}, 0)`],
+          ]);
+        }
+      }
+    }
+
     let frameId = 0;
     let tick = 0;
 
     const renderFrame = () => {
-      if (document.hidden) {
+      if (document.hidden || pausedRef.current) {
         frameId = 0;
         return;
       }
@@ -1168,6 +1320,10 @@ export function DynamicBackground({
 
           if (f.crystal) {
             drawSnowCrystal(ctx, f.x, f.y, f.r, f.rot, `rgba(${snowRgb}, ${a * 0.9})`);
+          } else if (snowFlakeSprite) {
+            ctx.globalAlpha = Math.min(1, a);
+            ctx.drawImage(snowFlakeSprite, f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
+            ctx.globalAlpha = 1;
           } else {
             const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
             if (isDark) {
@@ -1270,20 +1426,26 @@ export function DynamicBackground({
           const gx = g.t * width;
           const gy = height - h + g.depthRatio * h;
           if (idx < 54) {
-            const pillow = ctx.createRadialGradient(gx, gy, 0, gx, gy, g.r);
-            if (isDark) {
-              pillow.addColorStop(0, `rgba(248, 252, 255, ${g.alpha * 1.15})`);
-              pillow.addColorStop(0.55, `rgba(222, 240, 255, ${g.alpha * 0.55})`);
-              pillow.addColorStop(1, "rgba(222, 240, 255, 0)");
+            if (snowPillowSprite) {
+              ctx.globalAlpha = Math.min(1, g.alpha * (isDark ? 1.15 : 1.35));
+              ctx.drawImage(snowPillowSprite, gx - g.r, gy - g.r, g.r * 2, g.r * 2);
+              ctx.globalAlpha = 1;
             } else {
-              pillow.addColorStop(0, `rgba(255, 255, 255, ${g.alpha * 1.4})`);
-              pillow.addColorStop(0.6, `rgba(176, 206, 240, ${g.alpha * 0.55})`);
-              pillow.addColorStop(1, "rgba(176, 206, 240, 0)");
+              const pillow = ctx.createRadialGradient(gx, gy, 0, gx, gy, g.r);
+              if (isDark) {
+                pillow.addColorStop(0, `rgba(248, 252, 255, ${g.alpha * 1.15})`);
+                pillow.addColorStop(0.55, `rgba(222, 240, 255, ${g.alpha * 0.55})`);
+                pillow.addColorStop(1, "rgba(222, 240, 255, 0)");
+              } else {
+                pillow.addColorStop(0, `rgba(255, 255, 255, ${g.alpha * 1.4})`);
+                pillow.addColorStop(0.6, `rgba(176, 206, 240, ${g.alpha * 0.55})`);
+                pillow.addColorStop(1, "rgba(176, 206, 240, 0)");
+              }
+              ctx.fillStyle = pillow;
+              ctx.beginPath();
+              ctx.arc(gx, gy, g.r, 0, Math.PI * 2);
+              ctx.fill();
             }
-            ctx.fillStyle = pillow;
-            ctx.beginPath();
-            ctx.arc(gx, gy, g.r, 0, Math.PI * 2);
-            ctx.fill();
           } else {
             ctx.fillStyle = isDark
               ? `rgba(250, 253, 255, ${g.alpha})`
@@ -1312,17 +1474,24 @@ export function DynamicBackground({
           const gy = height - h + gl.depthRatio * Math.max(3, h * 0.72);
           const a = intensity * (isDark ? 0.85 : 0.72);
 
-          const sparkle = ctx.createRadialGradient(gx, gy, 0, gx, gy, gl.size * 2.6);
-          sparkle.addColorStop(0, `rgba(255, 255, 255, ${a})`);
-          sparkle.addColorStop(
-            0.45,
-            isDark ? `rgba(204, 232, 255, ${a * 0.55})` : `rgba(128, 172, 226, ${a * 0.55})`
-          );
-          sparkle.addColorStop(1, "rgba(204, 232, 255, 0)");
-          ctx.fillStyle = sparkle;
-          ctx.beginPath();
-          ctx.arc(gx, gy, gl.size * 2.6, 0, Math.PI * 2);
-          ctx.fill();
+          const sr = gl.size * 2.6;
+          if (snowSparkleSprite) {
+            ctx.globalAlpha = Math.min(1, a);
+            ctx.drawImage(snowSparkleSprite, gx - sr, gy - sr, sr * 2, sr * 2);
+            ctx.globalAlpha = 1;
+          } else {
+            const sparkle = ctx.createRadialGradient(gx, gy, 0, gx, gy, sr);
+            sparkle.addColorStop(0, `rgba(255, 255, 255, ${a})`);
+            sparkle.addColorStop(
+              0.45,
+              isDark ? `rgba(204, 232, 255, ${a * 0.55})` : `rgba(128, 172, 226, ${a * 0.55})`
+            );
+            sparkle.addColorStop(1, "rgba(204, 232, 255, 0)");
+            ctx.fillStyle = sparkle;
+            ctx.beginPath();
+            ctx.arc(gx, gy, sr, 0, Math.PI * 2);
+            ctx.fill();
+          }
 
           if (gl.cross && intensity > 0.45) {
             const arm = gl.size * (1.8 + intensity * 1.4);
@@ -1347,16 +1516,22 @@ export function DynamicBackground({
         for (let i = snowPuffs.length - 1; i >= 0; i--) {
           const p = snowPuffs[i];
           if (p.mist) {
-            const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
-            g.addColorStop(
-              0,
-              isDark ? `rgba(242, 249, 255, ${p.alpha})` : `rgba(130, 168, 214, ${p.alpha * 0.85})`
-            );
-            g.addColorStop(1, "rgba(242, 249, 255, 0)");
-            ctx.fillStyle = g;
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-            ctx.fill();
+            if (snowMistSprite) {
+              ctx.globalAlpha = Math.max(0, Math.min(1, p.alpha));
+              ctx.drawImage(snowMistSprite, p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+              ctx.globalAlpha = 1;
+            } else {
+              const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+              g.addColorStop(
+                0,
+                isDark ? `rgba(242, 249, 255, ${p.alpha})` : `rgba(130, 168, 214, ${p.alpha * 0.85})`
+              );
+              g.addColorStop(1, "rgba(242, 249, 255, 0)");
+              ctx.fillStyle = g;
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+              ctx.fill();
+            }
             if (!reducedMotion) {
               p.r += (p.maxR - p.r) * 0.14;
               p.y -= 0.08;
@@ -1447,13 +1622,21 @@ export function DynamicBackground({
             ctx.lineTo(sx, sy + arm);
             ctx.stroke();
           }
-          const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, s.r * 2.5);
-          glow.addColorStop(0, `rgba(${rgb}, ${a})`);
-          glow.addColorStop(1, `rgba(${rgb}, 0)`);
-          ctx.fillStyle = glow;
-          ctx.beginPath();
-          ctx.arc(sx, sy, s.r * 2.5, 0, Math.PI * 2);
-          ctx.fill();
+          const starR = s.r * 2.5;
+          const sp = starSprites.get(rgb);
+          if (sp) {
+            ctx.globalAlpha = Math.max(0, Math.min(1, a));
+            ctx.drawImage(sp, sx - starR, sy - starR, starR * 2, starR * 2);
+            ctx.globalAlpha = 1;
+          } else {
+            const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, starR);
+            glow.addColorStop(0, `rgba(${rgb}, ${a})`);
+            glow.addColorStop(1, `rgba(${rgb}, 0)`);
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(sx, sy, starR, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
 
         // Long glowing meteors with bright star head & trailing sparks
@@ -1579,26 +1762,35 @@ export function DynamicBackground({
           bokeh: boolean
         ) => {
           if (a <= 0.01) return;
-          const halo = ctx.createRadialGradient(x, y, 0, x, y, haloR);
-          if (isDark) {
-            const outerRgb = warmth > 0.45 ? "226, 212, 128" : "202, 232, 148";
-            const midRgb = warmth > 0.45 ? "250, 232, 152" : "232, 248, 178";
-            halo.addColorStop(0, `rgba(255, 253, 232, ${Math.min(0.98, a * (bokeh ? 0.58 : 1.08))})`);
-            halo.addColorStop(0.2, `rgba(${midRgb}, ${a * (bokeh ? 0.42 : 0.68)})`);
-            halo.addColorStop(0.55, `rgba(${outerRgb}, ${a * (bokeh ? 0.16 : 0.22)})`);
-            halo.addColorStop(1, `rgba(${outerRgb}, 0)`);
+          const spriteKey = isDark
+            ? `dark-${warmth > 0.45 ? "warm" : "cool"}-${bokeh ? "bokeh" : "sharp"}`
+            : `light-${warmth < 0.42 ? "p0" : warmth < 0.74 ? "p1" : "p2"}-${bokeh ? "bokeh" : "sharp"}`;
+          const sp = fireflySprites[spriteKey];
+          if (sp) {
+            ctx.globalAlpha = Math.min(1, a);
+            ctx.drawImage(sp, x - haloR, y - haloR, haloR * 2, haloR * 2);
+            ctx.globalAlpha = 1;
           } else {
-            const lp = getLightPalette(warmth);
-            halo.addColorStop(0, `rgba(${lp.core}, ${a * (bokeh ? 0.26 : 0.52)})`);
-            halo.addColorStop(0.25, `rgba(${lp.mid}, ${a * (bokeh ? 0.22 : 0.34)})`);
-            halo.addColorStop(0.62, `rgba(${lp.outer}, ${a * (bokeh ? 0.11 : 0.14)})`);
-            halo.addColorStop(1, `rgba(${lp.outer}, 0)`);
+            const halo = ctx.createRadialGradient(x, y, 0, x, y, haloR);
+            if (isDark) {
+              const outerRgb = warmth > 0.45 ? "226, 212, 128" : "202, 232, 148";
+              const midRgb = warmth > 0.45 ? "250, 232, 152" : "232, 248, 178";
+              halo.addColorStop(0, `rgba(255, 253, 232, ${Math.min(0.98, a * (bokeh ? 0.58 : 1.08))})`);
+              halo.addColorStop(0.2, `rgba(${midRgb}, ${a * (bokeh ? 0.42 : 0.68)})`);
+              halo.addColorStop(0.55, `rgba(${outerRgb}, ${a * (bokeh ? 0.16 : 0.22)})`);
+              halo.addColorStop(1, `rgba(${outerRgb}, 0)`);
+            } else {
+              const lp = getLightPalette(warmth);
+              halo.addColorStop(0, `rgba(${lp.core}, ${a * (bokeh ? 0.26 : 0.52)})`);
+              halo.addColorStop(0.25, `rgba(${lp.mid}, ${a * (bokeh ? 0.22 : 0.34)})`);
+              halo.addColorStop(0.62, `rgba(${lp.outer}, ${a * (bokeh ? 0.11 : 0.14)})`);
+              halo.addColorStop(1, `rgba(${lp.outer}, 0)`);
+            }
+            ctx.fillStyle = halo;
+            ctx.beginPath();
+            ctx.arc(x, y, haloR, 0, Math.PI * 2);
+            ctx.fill();
           }
-
-          ctx.fillStyle = halo;
-          ctx.beginPath();
-          ctx.arc(x, y, haloR, 0, Math.PI * 2);
-          ctx.fill();
 
           if (!bokeh) {
             const lp = getLightPalette(warmth);
@@ -1843,14 +2035,18 @@ export function DynamicBackground({
       }
     };
 
-    frameId = window.requestAnimationFrame(renderFrame);
+    if (!pausedRef.current) {
+      frameId = window.requestAnimationFrame(renderFrame);
+    }
 
     const onWake = () => {
+      if (document.hidden || pausedRef.current) return;
       resize();
-      if (!document.hidden && !reducedMotion && frameId === 0) {
+      if (!reducedMotion && frameId === 0) {
         frameId = window.requestAnimationFrame(renderFrame);
       }
     };
+    wakeRef.current = onWake;
 
     const ro =
       typeof ResizeObserver !== "undefined"
@@ -1863,6 +2059,7 @@ export function DynamicBackground({
     canvas.addEventListener("contextrestored", onWake);
 
     return () => {
+      wakeRef.current = null;
       if (frameId) window.cancelAnimationFrame(frameId);
       ro?.disconnect();
       window.removeEventListener("resize", resize);

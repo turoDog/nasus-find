@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-`v0.2.0` 版本升级、全量发布构建（NSIS / MSI / 免安装版 / 独立 NTFS 服务）、实机冒烟验证与全工作区测试 / Clippy 均已完成，已打 `v0.2.0` 标签待上传安装包至 GitHub Releases
+已完成全栈 4 方向性能优化（Rust 检索引擎与 NTFS 热路径、桌面端异步 IPC 与监听防抖、前端记忆化与后台零能耗动效、Release 与前端分包瘦身）并实机验证通过；`v0.2.0` 标签已推送待上传安装包至 GitHub Releases（或按需顺延至下一小版本一并打包发布）
 
 ## 进行中
 
@@ -20,6 +20,8 @@
 - 无
 
 ## 最近完成
+
+- 2027-01-01 00:27：完成全栈 4 方向性能优化 -- Rust 侧新增常驻预热并行线程池 `ScanPool`、栈内联 `TopKName`、ASCII 子序列单次前置剪枝、分支条件预排序单趟扫描、非 ASCII 快筛、零克隆 `frecency_arc`、重叠根目录剪枝、AI 会话流式预筛解析、Tantivy 流式分词与 Top-K 后置摘要生成及 `UsnVolumePoller` 常驻卷句柄复用；桌面壳将核心 IPC 全量迁入 `async fn` + `spawn_blocking`、新增工作区 180 ms 批量防抖与噪声目录跳过监听并补齐 `overlay-hidden` 事件；前端实现列表/预览/高亮记忆化、检索竞态防抖、45 ms / 20 条预览 LRU 缓存、隐藏窗口暂停 `DynamicBackground` rAF（后台 0% CPU）、雪花/流星/萤火离屏 Canvas 光晕 Sprite 缓存与 `SettingsPanel`/`SyntaxHelpModal` `React.lazy` 按需分包；`Cargo.toml` 启用 `[profile.release]`（`opt-level = 3`、`lto = "thin"`、`codegen-units = 1`、`strip = true`）
 
 - 2026-12-31 19:34：完成 `v0.2.0` 版本号升级与完整 Windows 发布构建，同步升级 `Cargo.toml`、`Cargo.lock`、`package.json`、`package-lock.json`、`src-tauri/tauri.conf.json` 与 9 份 README 的安装包引用；产出 NSIS 安装包（`nasus-find_0.2.0_x64-setup.exe`，3.78 MB）、MSI 安装包（`nasus-find_0.2.0_x64_en-US.msi`，5.86 MB）、免安装主程序（`nasus-find.exe`，16.11 MB）与独立全盘服务（`nasus-find-ntfs.exe`，311.5 KB），并备齐 SHA-256 校验码与中文发布说明
 
@@ -44,6 +46,8 @@
 - 2026-12-27 00:50：完成项目目录初始化、Git 仓库建立（`main` 分支）与根文档（`.gitignore`、`AGENTS.md`、`README.md`、`ROADMAP.md`、`docs/architecture.md`）落盘
 
 ## 最近验证
+
+- 2027-01-01 00:27：全栈性能优化全量工程、压测与实机验收，`cargo test --workspace`（16/16 全绿，含新增 3 项跳过目录过滤、重叠根目录剪枝与 4 万节点并行 `ScanPool` 定向测试）、`cargo clippy --workspace --all-targets -- -D warnings`（全 3 crate 零警告）、`npm.cmd run build`（首屏主包由 368.02 kB 降至 345.35 kB，拆出 `SettingsPanel` 27.41 kB 与 `SyntaxHelpModal` 2.56 kB）与 `cargo build -p nasus-find` 通过；102 万节点 `--release` 同机压测常驻内存保持 60.90 MB 零增长，算法优化后 `exact_ascii` 2.56--2.88 ms、`camel_case` 8.34--10.70 ms（同机提速约 2.5 倍）、`pinyin_initials` 3.11--3.56 ms、`empty_top40` 8.55--10.61 ms、`path_prefix` 16.66--20.79 ms；独立离线版 `cargo build -p nasus-find --release --features custom-protocol`（16.07 MB，PE Subsystem=2，内嵌 `dist/`）及 `nasus-find-ntfs.exe`（313.0 KB）经无头 Edge 1.25x DPI 4 场景截图核验（0 报错）与用户实机试用通过；注：尚未重打新版本 NSIS / MSI 安装包
 
 - 2026-12-31 19:34：`v0.2.0` 发布产物与全工作区回归验收，`npm.cmd run tauri build -- -- -j 1` 与 `cargo build -p nasus-find-ntfs --release -j 1` 全量构建通过（核验 `FileVersion=0.2.0` 与 PE `Subsystem=2` 纯 GUI 无控制台）；独立发布版 `nasus-find.exe` 隔离 `APPDATA` 4 秒实机冒烟通过（`alive=True`、`title=nasus-find`、`cfgOk=True`、`ftsOk=True`），`nasus-find-ntfs.exe --help` 正常输出；`cargo test --workspace -j 1`（13/13 全绿，1 项百万级压测按预期 ignored）与 `cargo clippy --workspace --all-targets -j 1 -- -D warnings`（全 3 crate 零警告）通过；注：已打 `v0.2.0` 标签并推送至 `origin`，待在 GitHub Releases 页面上传发布安装包与 `SHA256SUMS.txt`
 

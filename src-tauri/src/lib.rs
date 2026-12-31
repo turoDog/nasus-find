@@ -10,12 +10,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nasus_find_core::{
-    dedup_root_strings, default_config_dir, detect_session_tool, is_supported_knowledge_file,
-    load_config, load_frecency, normalize_root_key, read_preview,
-    read_session_preview_with_query, save_config, save_frecency, scan_default_ai_sessions,
-    scan_roots_compact, AppConfig, EngineStats, FtsEngine, FtsQuerySpec, FtsSourceFilter,
-    IndexMode, ItemKind, ParsedQuery, PreferredIde, PreviewPayload, SearchEngine, SearchResponse,
-    DEFAULT_PREVIEW_BYTES, DEFAULT_RESULT_LIMIT,
+    dedup_root_strings, default_config_dir, detect_session_tool, entry_from_path,
+    is_supported_knowledge_file, load_config, load_frecency, normalize_root_key,
+    path_has_skipped_dir, read_preview, read_session_preview_with_query, save_config,
+    save_frecency, scan_default_ai_sessions, scan_roots_compact, AppConfig, EngineStats, FtsEngine,
+    FtsQuerySpec, FtsSourceFilter, IndexMode, IndexedEntry, ItemKind, ParsedQuery, PreferredIde,
+    PreviewPayload, SearchEngine, SearchResponse, DEFAULT_PREVIEW_BYTES, DEFAULT_RESULT_LIMIT,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use ntfs_client::{
@@ -56,6 +56,7 @@ struct AppState {
     fts_watcher: Mutex<Option<RecommendedWatcher>>,
     config: Arc<RwLock<AppConfig>>,
     config_dir: PathBuf,
+    workspace_change_tx: Mutex<Option<Sender<PathBuf>>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
     ntfs_stop: Mutex<Arc<AtomicBool>>,
     active_shortcut: RwLock<String>,
@@ -88,11 +89,18 @@ fn show_overlay(app: &AppHandle) {
     }
 }
 
+fn hide_overlay(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    let _ = app.emit("overlay-hidden", ());
+}
+
 fn toggle_overlay(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let is_visible = window.is_visible().unwrap_or(false);
         if is_visible {
-            let _ = window.hide();
+            hide_overlay(app);
         } else {
             show_overlay(app);
         }
@@ -108,11 +116,7 @@ fn rotate_ntfs_stop_token(slot: &Mutex<Arc<AtomicBool>>) -> Arc<AtomicBool> {
     next
 }
 
-fn run_workspace_index(
-    app: &AppHandle,
-    engine: &Arc<RwLock<SearchEngine>>,
-    config: &AppConfig,
-) {
+fn run_workspace_index(app: &AppHandle, engine: &Arc<RwLock<SearchEngine>>, config: &AppConfig) {
     let started = Instant::now();
     let roots: Vec<PathBuf> = config.scan_roots.iter().map(PathBuf::from).collect();
     let files = scan_roots_compact(&roots, MAX_INDEXED_ENTRIES);
@@ -144,14 +148,8 @@ fn start_background_indexing(
 
     std::thread::spawn(move || {
         if config.index_mode == IndexMode::FullDisk {
-            if run_ntfs_subscription_blocking(
-                &app,
-                &engine,
-                &config,
-                MAX_AI_SESSIONS,
-                &stop_token,
-            )
-            .is_ok()
+            if run_ntfs_subscription_blocking(&app, &engine, &config, MAX_AI_SESSIONS, &stop_token)
+                .is_ok()
             {
                 return;
             }
@@ -215,10 +213,7 @@ fn start_background_fts_sync(
     });
 }
 
-fn attach_knowledge_watcher(
-    tx: Sender<PathBuf>,
-    roots: &[PathBuf],
-) -> Option<RecommendedWatcher> {
+fn attach_knowledge_watcher(tx: Sender<PathBuf>, roots: &[PathBuf]) -> Option<RecommendedWatcher> {
     if roots.is_empty() {
         return None;
     }
@@ -276,10 +271,7 @@ fn spawn_fts_debounce_worker(
                     break;
                 }
             }
-            let enabled = config_slot
-                .read()
-                .map(|c| c.enable_fts)
-                .unwrap_or(false);
+            let enabled = config_slot.read().map(|c| c.enable_fts).unwrap_or(false);
             if !enabled {
                 continue;
             }
@@ -296,29 +288,78 @@ fn spawn_fts_debounce_worker(
     tx
 }
 
-fn attach_watcher(
-    engine: Arc<RwLock<SearchEngine>>,
-    roots: &[PathBuf],
-) -> Option<RecommendedWatcher> {
-    let engine_cb = Arc::clone(&engine);
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else { return };
-        let Ok(mut guard) = engine_cb.write() else {
-            return;
-        };
+enum PendingFsChange {
+    Upsert(Box<IndexedEntry>),
+    Remove(PathBuf),
+}
 
-        match event.kind {
-            EventKind::Remove(_) => {
-                for p in &event.paths {
-                    guard.remove_path(p);
+fn spawn_workspace_debounce_worker(
+    app: AppHandle,
+    engine: Arc<RwLock<SearchEngine>>,
+) -> Sender<PathBuf> {
+    let (tx, rx) = mpsc::channel::<PathBuf>();
+    std::thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let mut raw_batch = vec![first];
+            while let Ok(more) = rx.recv_timeout(Duration::from_millis(180)) {
+                raw_batch.push(more);
+                if raw_batch.len() >= 512 {
+                    break;
                 }
             }
-            EventKind::Create(_) | EventKind::Modify(_) => {
-                for p in &event.paths {
-                    if p.exists() {
-                        guard.upsert_path(p);
+
+            let mut seen = HashSet::with_capacity(raw_batch.len());
+            let mut changes = Vec::with_capacity(raw_batch.len());
+
+            // Perform all filesystem metadata reads outside the engine write lock.
+            for p in raw_batch {
+                if path_has_skipped_dir(&p) {
+                    continue;
+                }
+                let key = normalize_root_key(&p.to_string_lossy());
+                if !seen.insert(key) {
+                    continue;
+                }
+                if p.exists() {
+                    if let Some(entry) = entry_from_path(&p) {
+                        changes.push(PendingFsChange::Upsert(Box::new(entry)));
                     } else {
-                        guard.remove_path(p);
+                        changes.push(PendingFsChange::Remove(p));
+                    }
+                } else {
+                    changes.push(PendingFsChange::Remove(p));
+                }
+            }
+
+            if changes.is_empty() {
+                continue;
+            }
+
+            if let Ok(mut guard) = engine.write() {
+                for change in changes {
+                    match change {
+                        PendingFsChange::Upsert(entry) => guard.upsert_entry(*entry),
+                        PendingFsChange::Remove(path) => guard.remove_path(&path),
+                    }
+                }
+            }
+            let _ = app.emit("index-updated", ());
+        }
+    });
+    tx
+}
+
+fn attach_watcher(tx: Sender<PathBuf>, roots: &[PathBuf]) -> Option<RecommendedWatcher> {
+    if roots.is_empty() {
+        return None;
+    }
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(event) = res else { return };
+        match event.kind {
+            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
+                for p in &event.paths {
+                    if !path_has_skipped_dir(p) {
+                        let _ = tx.send(p.clone());
                     }
                 }
             }
@@ -336,28 +377,39 @@ fn attach_watcher(
     Some(watcher)
 }
 
-fn reload_watcher(state: &AppState, roots: &[String]) {
-    let paths: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
-    let next = attach_watcher(Arc::clone(&state.engine), &paths);
+fn reload_watcher(state: &AppState, config: &AppConfig) {
+    let tx_opt = state
+        .workspace_change_tx
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let next = if config.index_mode == IndexMode::Workspace {
+        tx_opt.and_then(|tx| {
+            let paths: Vec<PathBuf> = config.scan_roots.iter().map(PathBuf::from).collect();
+            attach_watcher(tx, &paths)
+        })
+    } else {
+        None
+    };
     if let Ok(mut guard) = state.watcher.lock() {
         *guard = next;
     }
 }
 
-fn build_snapshot(state: &AppState) -> Result<SettingsSnapshot, String> {
-    let config = state
-        .config
+fn build_snapshot_from_parts(
+    config_slot: &Arc<RwLock<AppConfig>>,
+    engine: &Arc<RwLock<SearchEngine>>,
+    fts_slot: &Arc<RwLock<Option<Arc<FtsEngine>>>>,
+    fts_indexing: &Arc<AtomicBool>,
+    config_dir: &Path,
+) -> Result<SettingsSnapshot, String> {
+    let config = config_slot
         .read()
         .map_err(|_| "配置锁读取失败".to_string())?
         .clone();
-    let frecency_count = state
-        .engine
-        .read()
-        .map(|g| g.frecency_count())
-        .unwrap_or(0);
-    let fts_index_dir = strip_verbatim_prefix(&state.config_dir.join("fts-index"));
-    let (fts_doc_count, fts_index_bytes) = state
-        .fts
+    let frecency_count = engine.read().map(|g| g.frecency_count()).unwrap_or(0);
+    let fts_index_dir = strip_verbatim_prefix(&config_dir.join("fts-index"));
+    let (fts_doc_count, fts_index_bytes) = fts_slot
         .read()
         .ok()
         .and_then(|g| g.clone())
@@ -368,19 +420,32 @@ fn build_snapshot(state: &AppState) -> Result<SettingsSnapshot, String> {
         .unwrap_or((0, 0));
     Ok(SettingsSnapshot {
         config,
-        config_dir: strip_verbatim_prefix(&state.config_dir),
+        config_dir: strip_verbatim_prefix(config_dir),
         frecency_count,
         ntfs_service: probe_ntfs_service(),
         fts_doc_count,
         fts_index_dir,
         fts_index_bytes,
-        fts_indexing: state.fts_indexing.load(Ordering::Relaxed),
+        fts_indexing: fts_indexing.load(Ordering::Relaxed),
     })
+}
+
+async fn build_snapshot_async(state: &AppState) -> Result<SettingsSnapshot, String> {
+    let config_slot = Arc::clone(&state.config);
+    let engine = Arc::clone(&state.engine);
+    let fts_slot = Arc::clone(&state.fts);
+    let fts_indexing = Arc::clone(&state.fts_indexing);
+    let config_dir = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        build_snapshot_from_parts(&config_slot, &engine, &fts_slot, &fts_indexing, &config_dir)
+    })
+    .await
+    .map_err(|e| format!("读取设置快照任务失败：{e}"))?
 }
 
 fn persist_frecency_async(config_dir: PathBuf, engine: &Arc<RwLock<SearchEngine>>) {
     let snapshot = match engine.read() {
-        Ok(guard) => guard.export_frecency(),
+        Ok(guard) => guard.frecency_arc(),
         Err(_) => return,
     };
     std::thread::spawn(move || {
@@ -389,173 +454,182 @@ fn persist_frecency_async(config_dir: PathBuf, engine: &Arc<RwLock<SearchEngine>
 }
 
 #[tauri::command]
-fn search_items(
+async fn search_items(
     state: State<'_, AppState>,
     query: String,
     limit: Option<usize>,
 ) -> Result<SearchResponse, String> {
-    let cap = limit.unwrap_or(DEFAULT_RESULT_LIMIT);
-    let parsed = ParsedQuery::parse(&query);
-    let fts_enabled = state
-        .config
-        .read()
-        .map(|c| c.enable_fts)
-        .unwrap_or(true);
+    let engine = Arc::clone(&state.engine);
+    let fts_slot = Arc::clone(&state.fts);
+    let config_slot = Arc::clone(&state.config);
 
-    // 1. Explicit full-text search mode (`fts:` / `content:` / `正文` tab)
-    if parsed.fts.enabled {
-        if !fts_enabled {
-            return Ok(SearchResponse {
-                items: Vec::new(),
-                total_indexed: 0,
-                elapsed_us: 0,
-                active_filter: "fts:".to_string(),
-                query_warning: Some("全文正文检索已在设置中关闭".to_string()),
-            });
-        }
-        let fts_opt = state.fts.read().ok().and_then(|g| g.clone());
-        let Some(fts) = fts_opt else {
-            return Ok(SearchResponse {
-                items: Vec::new(),
-                total_indexed: 0,
-                elapsed_us: 0,
-                active_filter: "fts:".to_string(),
-                query_warning: Some("全文索引初始化中，请稍候...".to_string()),
-            });
-        };
-        let frecency = state
-            .engine
-            .read()
-            .map(|g| g.export_frecency())
-            .unwrap_or_default();
-        return Ok(fts.search(&parsed.fts, &frecency, cap));
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let cap = limit.unwrap_or(DEFAULT_RESULT_LIMIT);
+        let parsed = ParsedQuery::parse(&query);
+        let fts_enabled = config_slot.read().map(|c| c.enable_fts).unwrap_or(true);
 
-    // 2. Standard sub-millisecond compact memory search
-    let (mut response, frecency) = {
-        let guard = state
-            .engine
-            .read()
-            .map_err(|_| "索引锁读取失败".to_string())?;
-        let resp = guard.search(&query, cap);
-        let frec = if fts_enabled
-            && parsed.active_filter == "ai:"
-            && !parsed.fts.include_terms.is_empty()
-        {
-            Some(guard.export_frecency())
-        } else {
-            None
-        };
-        (resp, frec)
-    };
-
-    // 3. Automatically enrich `ai:` queries with deep full-text AI transcript hits & snippets
-    if let Some(frec) = frecency {
-        if let Some(fts) = state.fts.read().ok().and_then(|g| g.clone()) {
-            let ai_spec = FtsQuerySpec {
-                enabled: true,
-                source: FtsSourceFilter::AiSession,
-                include_terms: parsed.fts.include_terms.clone(),
-                exclude_terms: parsed.fts.exclude_terms.clone(),
-                exts: Vec::new(),
-                path_filters: parsed.fts.path_filters.clone(),
-            };
-            let fts_resp = fts.search(&ai_spec, &frec, cap);
-            if !fts_resp.items.is_empty() {
-                let mut seen: HashSet<String> = response
-                    .items
-                    .iter()
-                    .map(|i| normalize_root_key(&i.path))
-                    .collect();
-
-                // Attach snippet to already-matched AI sessions, or append deep-turn hits
-                for fts_item in fts_resp.items {
-                    let key = normalize_root_key(&fts_item.path);
-                    if let Some(existing) = response
-                        .items
-                        .iter_mut()
-                        .find(|i| normalize_root_key(&i.path) == key)
-                    {
-                        if existing.snippet.is_none() && fts_item.snippet.is_some() {
-                            existing.snippet = fts_item.snippet;
-                        }
-                    } else if seen.insert(key) {
-                        response.items.push(fts_item);
-                    }
-                }
-
-                response.items.sort_unstable_by(|a, b| {
-                    b.score
-                        .cmp(&a.score)
-                        .then_with(|| b.modified_secs.cmp(&a.modified_secs))
+        // 1. Explicit full-text search mode (`fts:` / `content:` / `正文` tab)
+        if parsed.fts.enabled {
+            if !fts_enabled {
+                return Ok(SearchResponse {
+                    items: Vec::new(),
+                    total_indexed: 0,
+                    elapsed_us: 0,
+                    active_filter: "fts:".to_string(),
+                    query_warning: Some("全文正文检索已在设置中关闭".to_string()),
                 });
-                response.items.truncate(cap);
+            }
+            let fts_opt = fts_slot.read().ok().and_then(|g| g.clone());
+            let Some(fts) = fts_opt else {
+                return Ok(SearchResponse {
+                    items: Vec::new(),
+                    total_indexed: 0,
+                    elapsed_us: 0,
+                    active_filter: "fts:".to_string(),
+                    query_warning: Some("全文索引初始化中，请稍候...".to_string()),
+                });
+            };
+            let frecency = engine.read().map(|g| g.frecency_arc()).unwrap_or_default();
+            return Ok(fts.search(&parsed.fts, &frecency, cap));
+        }
+
+        // 2. Standard sub-millisecond compact memory search (reusing the already-parsed query)
+        let (mut response, frecency) = {
+            let guard = engine.read().map_err(|_| "索引锁读取失败".to_string())?;
+            let resp = guard.search_parsed(&parsed, cap);
+            let frec = if fts_enabled
+                && parsed.active_filter == "ai:"
+                && !parsed.fts.include_terms.is_empty()
+            {
+                Some(guard.frecency_arc())
+            } else {
+                None
+            };
+            (resp, frec)
+        };
+
+        // 3. Automatically enrich `ai:` queries with deep full-text AI transcript hits & snippets
+        if let Some(frec) = frecency {
+            if let Some(fts) = fts_slot.read().ok().and_then(|g| g.clone()) {
+                let ai_spec = FtsQuerySpec {
+                    enabled: true,
+                    source: FtsSourceFilter::AiSession,
+                    include_terms: parsed.fts.include_terms.clone(),
+                    exclude_terms: parsed.fts.exclude_terms.clone(),
+                    exts: Vec::new(),
+                    path_filters: parsed.fts.path_filters.clone(),
+                };
+                let fts_resp = fts.search(&ai_spec, &frec, cap);
+                if !fts_resp.items.is_empty() {
+                    let mut seen: HashSet<String> = response
+                        .items
+                        .iter()
+                        .map(|i| normalize_root_key(&i.path))
+                        .collect();
+
+                    // Attach snippet to already-matched AI sessions, or append deep-turn hits
+                    for fts_item in fts_resp.items {
+                        let key = normalize_root_key(&fts_item.path);
+                        if let Some(existing) = response
+                            .items
+                            .iter_mut()
+                            .find(|i| normalize_root_key(&i.path) == key)
+                        {
+                            if existing.snippet.is_none() && fts_item.snippet.is_some() {
+                                existing.snippet = fts_item.snippet;
+                            }
+                        } else if seen.insert(key) {
+                            response.items.push(fts_item);
+                        }
+                    }
+
+                    response.items.sort_unstable_by(|a, b| {
+                        b.score
+                            .cmp(&a.score)
+                            .then_with(|| b.modified_secs.cmp(&a.modified_secs))
+                    });
+                    response.items.truncate(cap);
+                }
             }
         }
-    }
 
-    Ok(response)
+        Ok(response)
+    })
+    .await
+    .map_err(|e| format!("检索任务执行失败：{e}"))?
 }
 
 #[tauri::command]
-fn get_preview(path: String, kind: Option<ItemKind>, query: Option<String>) -> PreviewPayload {
-    let target = Path::new(&path);
-    if kind == Some(ItemKind::AiSession) || detect_session_tool(target).is_some() {
-        return read_session_preview_with_query(target, query.as_deref());
-    }
-    read_preview(target, DEFAULT_PREVIEW_BYTES)
+async fn get_preview(
+    path: String,
+    kind: Option<ItemKind>,
+    query: Option<String>,
+) -> Result<PreviewPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = Path::new(&path);
+        if kind == Some(ItemKind::AiSession) || detect_session_tool(target).is_some() {
+            return read_session_preview_with_query(target, query.as_deref());
+        }
+        read_preview(target, DEFAULT_PREVIEW_BYTES)
+    })
+    .await
+    .map_err(|e| format!("预览读取任务失败：{e}"))
 }
 
 #[tauri::command]
-fn get_engine_stats(state: State<'_, AppState>) -> Result<EngineStats, String> {
-    let mut stats = state
-        .engine
-        .read()
-        .map_err(|_| "索引锁读取失败".to_string())?
-        .stats();
-    stats.fts_enabled = state
-        .config
-        .read()
-        .map(|c| c.enable_fts)
-        .unwrap_or(true);
-    stats.fts_indexing = state.fts_indexing.load(Ordering::Relaxed);
-    if let Some(fts) = state.fts.read().ok().and_then(|g| g.clone()) {
-        stats.fts_doc_count = fts.doc_count();
-        stats.fts_last_indexed_ms = fts.last_indexed_ms();
-    }
-    Ok(stats)
+async fn get_engine_stats(state: State<'_, AppState>) -> Result<EngineStats, String> {
+    let engine = Arc::clone(&state.engine);
+    let config_slot = Arc::clone(&state.config);
+    let fts_slot = Arc::clone(&state.fts);
+    let fts_indexing = Arc::clone(&state.fts_indexing);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut stats = engine
+            .read()
+            .map_err(|_| "索引锁读取失败".to_string())?
+            .stats();
+        stats.fts_enabled = config_slot.read().map(|c| c.enable_fts).unwrap_or(true);
+        stats.fts_indexing = fts_indexing.load(Ordering::Relaxed);
+        if let Some(fts) = fts_slot.read().ok().and_then(|g| g.clone()) {
+            stats.fts_doc_count = fts.doc_count();
+            stats.fts_last_indexed_ms = fts.last_indexed_ms();
+        }
+        Ok(stats)
+    })
+    .await
+    .map_err(|e| format!("读取引擎状态失败：{e}"))?
 }
 
 #[tauri::command]
-fn get_settings_snapshot(state: State<'_, AppState>) -> Result<SettingsSnapshot, String> {
-    build_snapshot(&state)
+async fn get_settings_snapshot(state: State<'_, AppState>) -> Result<SettingsSnapshot, String> {
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn add_scan_root(
+async fn add_scan_root(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<SettingsSnapshot, String> {
-    let cleaned = path.trim().trim_matches('"').trim();
-    if cleaned.is_empty() {
-        return Err("请输入有效的目录路径".to_string());
-    }
-    let target = PathBuf::from(cleaned);
-    if !target.exists() {
-        return Err("目录不存在，请检查路径是否正确".to_string());
-    }
-    if !target.is_dir() {
-        return Err("所选路径不是文件夹目录".to_string());
-    }
-    let canonical_str = target
-        .canonicalize()
-        .map(|p| strip_verbatim_prefix(&p))
-        .unwrap_or_else(|_| cleaned.to_string());
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let cleaned = path.trim().trim_matches('"').trim();
+        if cleaned.is_empty() {
+            return Err("请输入有效的目录路径".to_string());
+        }
+        let target = PathBuf::from(cleaned);
+        if !target.exists() {
+            return Err("目录不存在，请检查路径是否正确".to_string());
+        }
+        if !target.is_dir() {
+            return Err("所选路径不是文件夹目录".to_string());
+        }
+        let canonical_str = target
+            .canonicalize()
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or_else(|_| cleaned.to_string());
 
-    let updated = {
-        let mut guard = state
-            .config
+        let mut guard = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         let new_key = normalize_root_key(&canonical_str);
@@ -568,81 +642,97 @@ fn add_scan_root(
         }
         guard.scan_roots.push(canonical_str);
         guard.scan_roots = dedup_root_strings(guard.scan_roots.clone());
-        save_config(&state.config_dir, &guard)?;
-        guard.clone()
-    };
+        save_config(&config_dir, &guard)?;
+        Ok(guard.clone())
+    })
+    .await
+    .map_err(|e| format!("保存索引目录失败：{e}"))??;
 
-    reload_watcher(&state, &updated.scan_roots);
+    reload_watcher(&state, &updated);
     let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
     start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
-    build_snapshot(&state)
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn remove_scan_root(
+async fn remove_scan_root(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<SettingsSnapshot, String> {
-    let target_key = normalize_root_key(&path);
-    let updated = {
-        let mut guard = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let target_key = normalize_root_key(&path);
+        let mut guard = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         guard
             .scan_roots
             .retain(|r| normalize_root_key(r) != target_key);
-        save_config(&state.config_dir, &guard)?;
-        guard.clone()
-    };
+        save_config(&config_dir, &guard)?;
+        Ok::<AppConfig, String>(guard.clone())
+    })
+    .await
+    .map_err(|e| format!("更新索引目录失败：{e}"))??;
 
-    reload_watcher(&state, &updated.scan_roots);
+    reload_watcher(&state, &updated);
     let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
     start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
-    build_snapshot(&state)
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn reset_scan_roots(
+async fn reset_scan_roots(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SettingsSnapshot, String> {
-    let defaults = AppConfig::default().scan_roots;
-    let updated = {
-        let mut guard = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let defaults = AppConfig::default().scan_roots;
+        let mut guard = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         guard.scan_roots = dedup_root_strings(defaults);
-        save_config(&state.config_dir, &guard)?;
-        guard.clone()
-    };
+        save_config(&config_dir, &guard)?;
+        Ok::<AppConfig, String>(guard.clone())
+    })
+    .await
+    .map_err(|e| format!("重置索引目录失败：{e}"))??;
 
-    reload_watcher(&state, &updated.scan_roots);
+    reload_watcher(&state, &updated);
     let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
     start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
-    build_snapshot(&state)
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn set_ai_sessions_enabled(
+async fn set_ai_sessions_enabled(
     app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<SettingsSnapshot, String> {
-    let updated = {
-        let mut guard = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         guard.enable_ai_sessions = enabled;
-        save_config(&state.config_dir, &guard)?;
-        guard.clone()
-    };
+        save_config(&config_dir, &guard)?;
+        Ok::<AppConfig, String>(guard.clone())
+    })
+    .await
+    .map_err(|e| format!("保存配置失败：{e}"))??;
 
     let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
-    start_background_indexing(app.clone(), Arc::clone(&state.engine), updated.clone(), stop);
+    start_background_indexing(
+        app.clone(),
+        Arc::clone(&state.engine),
+        updated.clone(),
+        stop,
+    );
     start_background_fts_sync(
         app,
         Arc::clone(&state.fts),
@@ -651,24 +741,27 @@ fn set_ai_sessions_enabled(
         updated,
         false,
     );
-    build_snapshot(&state)
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn set_fts_enabled(
+async fn set_fts_enabled(
     app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<SettingsSnapshot, String> {
-    let updated = {
-        let mut guard = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         guard.enable_fts = enabled;
-        save_config(&state.config_dir, &guard)?;
-        guard.clone()
-    };
+        save_config(&config_dir, &guard)?;
+        Ok::<AppConfig, String>(guard.clone())
+    })
+    .await
+    .map_err(|e| format!("保存配置失败：{e}"))??;
 
     reload_knowledge_watcher(&state, &updated);
     start_background_fts_sync(
@@ -679,34 +772,35 @@ fn set_fts_enabled(
         updated,
         false,
     );
-    build_snapshot(&state)
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn add_knowledge_root(
+async fn add_knowledge_root(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<SettingsSnapshot, String> {
-    let cleaned = path.trim().trim_matches('"').trim();
-    if cleaned.is_empty() {
-        return Err("请输入有效的知识库目录路径".to_string());
-    }
-    let target = PathBuf::from(cleaned);
-    if !target.exists() {
-        return Err("目录不存在，请检查路径是否正确".to_string());
-    }
-    if !target.is_dir() {
-        return Err("所选路径不是文件夹目录".to_string());
-    }
-    let canonical_str = target
-        .canonicalize()
-        .map(|p| strip_verbatim_prefix(&p))
-        .unwrap_or_else(|_| cleaned.to_string());
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let cleaned = path.trim().trim_matches('"').trim();
+        if cleaned.is_empty() {
+            return Err("请输入有效的知识库目录路径".to_string());
+        }
+        let target = PathBuf::from(cleaned);
+        if !target.exists() {
+            return Err("目录不存在，请检查路径是否正确".to_string());
+        }
+        if !target.is_dir() {
+            return Err("所选路径不是文件夹目录".to_string());
+        }
+        let canonical_str = target
+            .canonicalize()
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or_else(|_| cleaned.to_string());
 
-    let updated = {
-        let mut guard = state
-            .config
+        let mut guard = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         let new_key = normalize_root_key(&canonical_str);
@@ -719,9 +813,11 @@ fn add_knowledge_root(
         }
         guard.knowledge_roots.push(canonical_str);
         guard.knowledge_roots = dedup_root_strings(guard.knowledge_roots.clone());
-        save_config(&state.config_dir, &guard)?;
-        guard.clone()
-    };
+        save_config(&config_dir, &guard)?;
+        Ok(guard.clone())
+    })
+    .await
+    .map_err(|e| format!("保存知识库目录失败：{e}"))??;
 
     reload_knowledge_watcher(&state, &updated);
     start_background_fts_sync(
@@ -732,27 +828,30 @@ fn add_knowledge_root(
         updated,
         false,
     );
-    build_snapshot(&state)
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn remove_knowledge_root(
+async fn remove_knowledge_root(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<SettingsSnapshot, String> {
-    let target_key = normalize_root_key(&path);
-    let updated = {
-        let mut guard = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let target_key = normalize_root_key(&path);
+        let mut guard = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         guard
             .knowledge_roots
             .retain(|r| normalize_root_key(r) != target_key);
-        save_config(&state.config_dir, &guard)?;
-        guard.clone()
-    };
+        save_config(&config_dir, &guard)?;
+        Ok::<AppConfig, String>(guard.clone())
+    })
+    .await
+    .map_err(|e| format!("移除知识库目录失败：{e}"))??;
 
     reload_knowledge_watcher(&state, &updated);
     start_background_fts_sync(
@@ -763,7 +862,7 @@ fn remove_knowledge_root(
         updated,
         false,
     );
-    build_snapshot(&state)
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
@@ -781,42 +880,50 @@ fn rebuild_fts_index(app: AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn set_index_mode(
+async fn set_index_mode(
     app: AppHandle,
     state: State<'_, AppState>,
     mode: IndexMode,
 ) -> Result<SettingsSnapshot, String> {
-    let updated = {
-        let mut guard = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         guard.index_mode = mode;
-        save_config(&state.config_dir, &guard)?;
-        guard.clone()
-    };
+        save_config(&config_dir, &guard)?;
+        Ok::<AppConfig, String>(guard.clone())
+    })
+    .await
+    .map_err(|e| format!("切换索引模式失败：{e}"))??;
 
-    if updated.index_mode == IndexMode::Workspace {
-        reload_watcher(&state, &updated.scan_roots);
-    }
+    reload_watcher(&state, &updated);
     let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
     start_background_indexing(app, Arc::clone(&state.engine), updated, stop);
-    build_snapshot(&state)
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn get_ntfs_service_status() -> NtfsServiceSnapshot {
-    probe_ntfs_service()
+async fn get_ntfs_service_status() -> Result<NtfsServiceSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(probe_ntfs_service)
+        .await
+        .map_err(|e| format!("检测 NTFS 服务失败：{e}"))
 }
 
 #[tauri::command]
-fn install_ntfs_service(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+async fn install_ntfs_service(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
     state.dialog_open.store(true, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_always_on_top(false);
     }
 
-    let result = install_ntfs_service_elevated();
+    let result = tauri::async_runtime::spawn_blocking(install_ntfs_service_elevated)
+        .await
+        .map_err(|e| format!("安装 NTFS 服务任务失败：{e}"))?;
 
     state.last_shown_ms.store(now_epoch_ms(), Ordering::SeqCst);
     state.dialog_open.store(false, Ordering::SeqCst);
@@ -828,7 +935,7 @@ fn install_ntfs_service(app: AppHandle, state: State<'_, AppState>) -> Result<St
 }
 
 #[tauri::command]
-fn set_shortcut(
+async fn set_shortcut(
     app: AppHandle,
     state: State<'_, AppState>,
     shortcut: String,
@@ -856,83 +963,111 @@ fn set_shortcut(
         }
     }
 
-    {
-        let mut cfg = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         cfg.shortcut = next;
-        save_config(&state.config_dir, &cfg)?;
-    }
-    build_snapshot(&state)
+        save_config(&config_dir, &cfg)
+    })
+    .await
+    .map_err(|e| format!("保存快捷键失败：{e}"))??;
+
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn set_preferred_ide(
+async fn set_preferred_ide(
     state: State<'_, AppState>,
     ide: PreferredIde,
 ) -> Result<SettingsSnapshot, String> {
-    {
-        let mut cfg = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         cfg.preferred_ide = ide;
-        save_config(&state.config_dir, &cfg)?;
-    }
-    build_snapshot(&state)
+        save_config(&config_dir, &cfg)
+    })
+    .await
+    .map_err(|e| format!("保存默认 IDE 失败：{e}"))??;
+
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn set_hide_on_blur(
+async fn set_hide_on_blur(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<SettingsSnapshot, String> {
-    {
-        let mut cfg = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         cfg.hide_on_blur = enabled;
-        save_config(&state.config_dir, &cfg)?;
-    }
-    build_snapshot(&state)
+        save_config(&config_dir, &cfg)
+    })
+    .await
+    .map_err(|e| format!("保存配置失败：{e}"))??;
+
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn set_launch_at_startup(
+async fn set_launch_at_startup(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<SettingsSnapshot, String> {
-    set_windows_launch_at_startup(enabled)?;
-    {
-        let mut cfg = state
-            .config
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        set_windows_launch_at_startup(enabled)?;
+        let mut cfg = config_slot
             .write()
             .map_err(|_| "配置锁写入失败".to_string())?;
         cfg.launch_at_startup = enabled;
-        save_config(&state.config_dir, &cfg)?;
-    }
-    build_snapshot(&state)
+        save_config(&config_dir, &cfg)
+    })
+    .await
+    .map_err(|e| format!("设置开机启动失败：{e}"))??;
+
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn clear_frecency_history(state: State<'_, AppState>) -> Result<SettingsSnapshot, String> {
-    if let Ok(mut guard) = state.engine.write() {
-        guard.clear_frecency();
-    }
-    save_frecency(&state.config_dir, &std::collections::HashMap::new())?;
-    build_snapshot(&state)
+async fn clear_frecency_history(state: State<'_, AppState>) -> Result<SettingsSnapshot, String> {
+    let engine = Arc::clone(&state.engine);
+    let config_dir = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(mut guard) = engine.write() {
+            guard.clear_frecency();
+        }
+        save_frecency(&config_dir, &std::collections::HashMap::new())
+    })
+    .await
+    .map_err(|e| format!("清空常用记录失败：{e}"))??;
+
+    build_snapshot_async(&state).await
 }
 
 #[tauri::command]
-fn pick_directory(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+async fn pick_directory(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
     state.dialog_open.store(true, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_always_on_top(false);
     }
 
-    let result = open_folder_picker_dialog();
+    let result = tauri::async_runtime::spawn_blocking(open_folder_picker_dialog)
+        .await
+        .map_err(|e| format!("目录选择器任务失败：{e}"))?;
 
     state.last_shown_ms.store(now_epoch_ms(), Ordering::SeqCst);
     state.dialog_open.store(false, Ordering::SeqCst);
@@ -954,9 +1089,7 @@ fn get_active_shortcut(state: State<'_, AppState>) -> String {
 
 #[tauri::command]
 fn hide_window(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_overlay(&app);
 }
 
 #[tauri::command]
@@ -976,51 +1109,57 @@ fn rebuild_index(app: AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn execute_action(
+async fn execute_action(
     state: State<'_, AppState>,
     path: String,
     action: String,
 ) -> Result<String, String> {
-    let target = PathBuf::from(&path);
-    if !target.exists() {
-        return Err("目标路径不存在，请刷新索引".to_string());
-    }
-
-    if let Ok(mut guard) = state.engine.write() {
-        guard.record_open(&path);
-    }
-    persist_frecency_async(state.config_dir.clone(), &state.engine);
-
-    let target_dir = if target.is_dir() {
-        target.clone()
-    } else {
-        target
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| target.clone())
-    };
-
-    let preferred_ide = state
-        .config
-        .read()
-        .map(|g| g.preferred_ide)
-        .unwrap_or(PreferredIde::Auto);
-
-    match action.as_str() {
-        "open" => open_with_system_default(&path),
-        "reveal" => {
-            let arg = format!("/select,{path}");
-            Command::new("explorer.exe")
-                .arg(arg)
-                .spawn()
-                .map_err(|e| format!("定位资源管理器失败：{e}"))?;
-            Ok("已在资源管理器中定位".to_string())
+    let engine = Arc::clone(&state.engine);
+    let config_slot = Arc::clone(&state.config);
+    let config_dir = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(&path);
+        if !target.exists() {
+            return Err("目标路径不存在，请刷新索引".to_string());
         }
-        "terminal" => open_terminal_at(&target_dir),
-        "ide" => open_in_preferred_ide(&path, &target_dir, preferred_ide),
-        "record_copy" => Ok("路径已复制".to_string()),
-        _ => Err(format!("不支持的动作类型：{action}")),
-    }
+
+        if let Ok(mut guard) = engine.write() {
+            guard.record_open(&path);
+        }
+        persist_frecency_async(config_dir, &engine);
+
+        let target_dir = if target.is_dir() {
+            target.clone()
+        } else {
+            target
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| target.clone())
+        };
+
+        let preferred_ide = config_slot
+            .read()
+            .map(|g| g.preferred_ide)
+            .unwrap_or(PreferredIde::Auto);
+
+        match action.as_str() {
+            "open" => open_with_system_default(&path),
+            "reveal" => {
+                let arg = format!("/select,{path}");
+                Command::new("explorer.exe")
+                    .arg(arg)
+                    .spawn()
+                    .map_err(|e| format!("定位资源管理器失败：{e}"))?;
+                Ok("已在资源管理器中定位".to_string())
+            }
+            "terminal" => open_terminal_at(&target_dir),
+            "ide" => open_in_preferred_ide(&path, &target_dir, preferred_ide),
+            "record_copy" => Ok("路径已复制".to_string()),
+            _ => Err(format!("不支持的动作类型：{action}")),
+        }
+    })
+    .await
+    .map_err(|e| format!("执行动作失败：{e}"))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1038,13 +1177,6 @@ pub fn run() {
     raw_engine.load_frecency(initial_frecency);
     let engine = Arc::new(RwLock::new(raw_engine));
 
-    let initial_roots: Vec<PathBuf> = initial_config
-        .scan_roots
-        .iter()
-        .map(PathBuf::from)
-        .collect();
-    let watcher = attach_watcher(Arc::clone(&engine), &initial_roots);
-
     let initial_shortcut = initial_config.shortcut.clone();
     let app_state = AppState {
         engine: Arc::clone(&engine),
@@ -1054,7 +1186,8 @@ pub fn run() {
         fts_watcher: Mutex::new(None),
         config: Arc::new(RwLock::new(initial_config.clone())),
         config_dir,
-        watcher: Mutex::new(watcher),
+        workspace_change_tx: Mutex::new(None),
+        watcher: Mutex::new(None),
         ntfs_stop: Mutex::new(Arc::new(AtomicBool::new(false))),
         active_shortcut: RwLock::new(initial_shortcut.clone()),
         dialog_open: Arc::new(AtomicBool::new(false)),
@@ -1091,16 +1224,14 @@ pub fn run() {
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::Focused(false) = event {
                         let state = win_handle.state::<AppState>();
-                        let hide_enabled = state
-                            .config
-                            .read()
-                            .map(|g| g.hide_on_blur)
-                            .unwrap_or(true);
+                        let hide_enabled =
+                            state.config.read().map(|g| g.hide_on_blur).unwrap_or(true);
                         let dialog_busy = state.dialog_open.load(Ordering::Relaxed);
                         let elapsed = now_epoch_ms()
                             .saturating_sub(state.last_shown_ms.load(Ordering::Relaxed));
                         if hide_enabled && !dialog_busy && elapsed > 240 {
                             let _ = win_ref.hide();
+                            let _ = win_handle.emit("overlay-hidden", ());
                         }
                     }
                 });
@@ -1182,6 +1313,12 @@ pub fn run() {
 
             // Trigger initial workspace or NTFS full-disk indexing asynchronously.
             let state = app.state::<AppState>();
+            let ws_tx = spawn_workspace_debounce_worker(handle.clone(), Arc::clone(&state.engine));
+            if let Ok(mut guard) = state.workspace_change_tx.lock() {
+                *guard = Some(ws_tx);
+            }
+            reload_watcher(&state, &initial_config);
+
             let stop = rotate_ntfs_stop_token(&state.ntfs_stop);
             start_background_indexing(
                 handle.clone(),

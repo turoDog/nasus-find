@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { Messages } from "./i18n";
 
 function formatBytes(bytes: number): string {
@@ -8,7 +8,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function ImagePreview({
+export const ImagePreview = memo(function ImagePreview({
   src,
   name,
   ext,
@@ -76,4 +76,4 @@ export function ImagePreview({
       </div>
     </div>
   );
-}
+});

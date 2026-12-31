@@ -53,10 +53,10 @@ const SKIP_DIR_NAMES: &[&str] = &[
 
 const KNOWLEDGE_TEXT_EXTS: &[&str] = &[
     "md", "markdown", "mdx", "txt", "org", "rst", "adoc", "tex", "json", "toml", "yaml", "yml",
-    "xml", "ini", "conf", "cfg", "env", "csv", "tsv", "log", "sql", "rs", "ts", "tsx", "js",
-    "jsx", "mjs", "cjs", "java", "kt", "kts", "py", "go", "c", "h", "cpp", "cc", "hpp", "cs",
-    "rb", "php", "swift", "scala", "sh", "bash", "ps1", "bat", "cmd", "html", "htm", "css",
-    "scss", "less", "vue", "svelte",
+    "xml", "ini", "conf", "cfg", "env", "csv", "tsv", "log", "sql", "rs", "ts", "tsx", "js", "jsx",
+    "mjs", "cjs", "java", "kt", "kts", "py", "go", "c", "h", "cpp", "cc", "hpp", "cs", "rb", "php",
+    "swift", "scala", "sh", "bash", "ps1", "bat", "cmd", "html", "htm", "css", "scss", "less",
+    "vue", "svelte",
 ];
 
 // ---------------------------------------------------------------------------
@@ -106,70 +106,69 @@ impl TokenStream for CjkMixedTokenStream<'_> {
     }
 }
 
-/// Produce strictly monotonic (`offset_from` and `offset_to` both non-decreasing) tokens:
+/// Produce strictly monotonic (`offset_from` and `offset_to` both non-decreasing) tokens
+/// in a single streaming pass (zero intermediate `Vec<(usize, char)>` allocation):
 /// - ASCII/Latin alphanumeric words -> lowercased word token
 /// - CJK sequences -> Unigram + adjacent Bigram at each character offset
 ///
 /// Monotonicity guarantees full safety with Tantivy `SnippetGenerator` fragment slicing.
 fn emit_index_tokens(text: &str, out: &mut Vec<Token>) {
     out.clear();
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let len = chars.len();
-    let mut i = 0usize;
+    let mut iter = text.char_indices().peekable();
     let mut position = 0usize;
 
-    while i < len {
-        let (start_byte, ch) = chars[i];
-
+    while let Some((start_byte, ch)) = iter.next() {
         if is_cjk_ideograph(ch) {
-            let run_start = i;
-            while i < len && is_cjk_ideograph(chars[i].1) {
-                i += 1;
-            }
-            let run_end = i;
-
-            for k in run_start..run_end {
-                let (b0, c0) = chars[k];
-                let e0 = b0 + c0.len_utf8();
+            let mut cur_b = start_byte;
+            let mut cur_c = ch;
+            loop {
+                let cur_end = cur_b + cur_c.len_utf8();
                 out.push(Token {
-                    offset_from: b0,
-                    offset_to: e0,
+                    offset_from: cur_b,
+                    offset_to: cur_end,
                     position,
-                    text: c0.to_string(),
+                    text: cur_c.to_string(),
                     position_length: 1,
                 });
 
-                if k + 1 < run_end {
-                    let (b1, c1) = chars[k + 1];
-                    let e1 = b1 + c1.len_utf8();
-                    let mut bi = String::with_capacity(c0.len_utf8() + c1.len_utf8());
-                    bi.push(c0);
-                    bi.push(c1);
-                    out.push(Token {
-                        offset_from: b0,
-                        offset_to: e1,
-                        position,
-                        text: bi,
-                        position_length: 2,
-                    });
+                if let Some(&(next_b, next_c)) = iter.peek() {
+                    if is_cjk_ideograph(next_c) {
+                        let next_end = next_b + next_c.len_utf8();
+                        let mut bi = String::with_capacity(cur_c.len_utf8() + next_c.len_utf8());
+                        bi.push(cur_c);
+                        bi.push(next_c);
+                        out.push(Token {
+                            offset_from: cur_b,
+                            offset_to: next_end,
+                            position,
+                            text: bi,
+                            position_length: 2,
+                        });
+                        position += 1;
+                        iter.next();
+                        cur_b = next_b;
+                        cur_c = next_c;
+                        continue;
+                    }
                 }
                 position += 1;
+                break;
             }
         } else if ch.is_alphanumeric() {
             let mut end_byte = start_byte + ch.len_utf8();
-            let mut word = String::new();
+            let mut word = String::with_capacity(16);
             for lc in ch.to_lowercase() {
                 word.push(lc);
             }
-            i += 1;
-            while i < len {
-                let (b, c) = chars[i];
+            while let Some(&(b, c)) = iter.peek() {
                 if c.is_alphanumeric() && !is_cjk_ideograph(c) {
                     end_byte = b + c.len_utf8();
-                    for lc in c.to_lowercase() {
-                        word.push(lc);
+                    if word.len() <= 64 {
+                        for lc in c.to_lowercase() {
+                            word.push(lc);
+                        }
                     }
-                    i += 1;
+                    iter.next();
                 } else {
                     break;
                 }
@@ -184,8 +183,6 @@ fn emit_index_tokens(text: &str, out: &mut Vec<Token>) {
                 });
                 position += 1;
             }
-        } else {
-            i += 1;
         }
     }
 }
@@ -195,42 +192,49 @@ fn emit_index_tokens(text: &str, out: &mut Vec<Token>) {
 /// - CJK sequences of length == 1 emit Unigram (single-char search still works!)
 /// - Non-CJK alphanumeric words emit lowercased word tokens
 pub fn tokenize_fts_query_terms(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let len = chars.len();
-    let mut i = 0usize;
+    let mut iter = text.chars().peekable();
     let mut terms = Vec::new();
 
-    while i < len {
-        let ch = chars[i];
+    while let Some(ch) = iter.next() {
         if is_cjk_ideograph(ch) {
-            let run_start = i;
-            while i < len && is_cjk_ideograph(chars[i]) {
-                i += 1;
-            }
-            let run_len = i - run_start;
-            if run_len == 1 {
-                terms.push(chars[run_start].to_string());
-            } else {
-                for k in run_start..(i - 1) {
-                    let mut bi = String::with_capacity(6);
-                    bi.push(chars[k]);
-                    bi.push(chars[k + 1]);
+            let mut prev = ch;
+            let mut emitted_bigram = false;
+            while let Some(&next) = iter.peek() {
+                if is_cjk_ideograph(next) {
+                    iter.next();
+                    let mut bi = String::with_capacity(prev.len_utf8() + next.len_utf8());
+                    bi.push(prev);
+                    bi.push(next);
                     terms.push(bi);
+                    prev = next;
+                    emitted_bigram = true;
+                } else {
+                    break;
                 }
+            }
+            if !emitted_bigram {
+                terms.push(prev.to_string());
             }
         } else if ch.is_alphanumeric() {
-            let mut word = String::new();
-            while i < len && chars[i].is_alphanumeric() && !is_cjk_ideograph(chars[i]) {
-                for lc in chars[i].to_lowercase() {
-                    word.push(lc);
+            let mut word = String::with_capacity(16);
+            for lc in ch.to_lowercase() {
+                word.push(lc);
+            }
+            while let Some(&c) = iter.peek() {
+                if c.is_alphanumeric() && !is_cjk_ideograph(c) {
+                    iter.next();
+                    if word.len() <= 64 {
+                        for lc in c.to_lowercase() {
+                            word.push(lc);
+                        }
+                    }
+                } else {
+                    break;
                 }
-                i += 1;
             }
             if !word.is_empty() && word.len() <= 64 {
                 terms.push(word);
             }
-        } else {
-            i += 1;
         }
     }
 
@@ -521,7 +525,9 @@ fn collect_knowledge_candidates(roots: &[PathBuf], max_docs: usize) -> Vec<(Path
                 }
                 let name = entry.file_name().to_string_lossy();
                 if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    return !SKIP_DIR_NAMES.iter().any(|skip| name.eq_ignore_ascii_case(skip));
+                    return !SKIP_DIR_NAMES
+                        .iter()
+                        .any(|skip| name.eq_ignore_ascii_case(skip));
                 }
                 true
             })
@@ -591,8 +597,8 @@ impl FtsEngine {
 
         let existing_manifest = load_manifest(index_dir);
         let try_open = || -> Result<Index, String> {
-            let dir = MmapDirectory::open(index_dir)
-                .map_err(|e| format!("打开全文索引目录失败：{e}"))?;
+            let dir =
+                MmapDirectory::open(index_dir).map_err(|e| format!("打开全文索引目录失败：{e}"))?;
             Index::open_or_create(dir, schema.clone())
                 .map_err(|e| format!("初始化 Tantivy 索引失败：{e}"))
         };
@@ -658,7 +664,12 @@ impl FtsEngine {
         fs::create_dir_all(dir).map_err(|e| format!("重置全文索引目录失败：{e}"))
     }
 
-    fn build_knowledge_doc(&self, path: &Path, size_bytes: u64, modified_secs: u64) -> Option<TantivyDocument> {
+    fn build_knowledge_doc(
+        &self,
+        path: &Path,
+        size_bytes: u64,
+        modified_secs: u64,
+    ) -> Option<TantivyDocument> {
         let body = read_text_file_safe(path, MAX_KNOWLEDGE_FILE_BYTES)?;
         let path_str = path.to_string_lossy().into_owned();
         let path_key = normalize_root_key(&path_str);
@@ -754,7 +765,8 @@ impl FtsEngine {
         force_rebuild: bool,
     ) -> Result<FtsSyncReport, String> {
         let started = Instant::now();
-        let knowledge_candidates = collect_knowledge_candidates(knowledge_roots, MAX_KNOWLEDGE_DOCS);
+        let knowledge_candidates =
+            collect_knowledge_candidates(knowledge_roots, MAX_KNOWLEDGE_DOCS);
 
         let mut guard = self
             .write_state
@@ -813,8 +825,10 @@ impl FtsEngine {
                 .collect()
         };
 
-        let needs_write =
-            force_rebuild || !ai_to_upsert.is_empty() || !docs_to_upsert.is_empty() || !keys_to_remove.is_empty();
+        let needs_write = force_rebuild
+            || !ai_to_upsert.is_empty()
+            || !docs_to_upsert.is_empty()
+            || !keys_to_remove.is_empty();
 
         let mut added_or_updated = 0usize;
         let removed = keys_to_remove.len();
@@ -1174,8 +1188,10 @@ impl FtsEngine {
 
         let fetch_limit = (cap * 3).max(60);
         let top_docs: Vec<(f32, DocAddress)> = if has_positive_terms {
-            match searcher.search(&*main_query, &TopDocs::with_limit(fetch_limit).order_by_score())
-            {
+            match searcher.search(
+                &*main_query,
+                &TopDocs::with_limit(fetch_limit).order_by_score(),
+            ) {
                 Ok(docs) => docs,
                 Err(_) => {
                     return SearchResponse {
@@ -1229,7 +1245,7 @@ impl FtsEngine {
             None
         };
 
-        let mut results: Vec<SearchResult> = Vec::with_capacity(top_docs.len().min(cap));
+        let mut candidates: Vec<(DocAddress, SearchResult)> = Vec::with_capacity(top_docs.len());
         for (bm25_score, doc_addr) in top_docs {
             let Ok(doc) = searcher.doc::<TantivyDocument>(doc_addr) else {
                 continue;
@@ -1244,10 +1260,7 @@ impl FtsEngine {
             }
             let path_norm = path.replace('\\', "/").to_lowercase();
             if !spec.path_filters.is_empty()
-                && !spec
-                    .path_filters
-                    .iter()
-                    .all(|pf| path_norm.contains(pf))
+                && !spec.path_filters.iter().all(|pf| path_norm.contains(pf))
             {
                 continue;
             }
@@ -1296,19 +1309,6 @@ impl FtsEngine {
                 ItemKind::File
             };
 
-            let snippet = body_snippet_gen
-                .as_ref()
-                .and_then(|gen| {
-                    let s = gen.snippet_from_doc(&doc);
-                    snippet_to_parts(s.fragment(), s.highlighted())
-                })
-                .or_else(|| {
-                    name_snippet_gen.as_ref().and_then(|gen| {
-                        let s = gen.snippet_from_doc(&doc);
-                        snippet_to_parts(s.fragment(), s.highlighted())
-                    })
-                });
-
             let frecency_hits = frecency.get(&path_norm).copied().unwrap_or(0);
             let frecency_bonus = (frecency_hits.saturating_mul(40)).min(360) as i32;
             let base_score = if has_positive_terms {
@@ -1329,38 +1329,67 @@ impl FtsEngine {
                 "正文命中"
             };
 
-            results.push(SearchResult {
-                id: path.clone(),
-                name,
-                path,
-                parent_dir,
-                ext,
-                kind,
-                size_bytes,
-                modified_secs,
-                score: base_score + frecency_bonus,
-                match_reason: match_reason.to_string(),
-                subtitle,
-                workspace_dir,
-                snippet,
-            });
+            candidates.push((
+                doc_addr,
+                SearchResult {
+                    id: path.clone(),
+                    name,
+                    path,
+                    parent_dir,
+                    ext,
+                    kind,
+                    size_bytes,
+                    modified_secs,
+                    score: base_score + frecency_bonus,
+                    match_reason: match_reason.to_string(),
+                    subtitle,
+                    workspace_dir,
+                    snippet: None,
+                },
+            ));
         }
 
         if has_positive_terms {
-            results.sort_unstable_by(|a, b| {
+            candidates.sort_unstable_by(|(_, a), (_, b)| {
                 b.score
                     .cmp(&a.score)
                     .then_with(|| b.modified_secs.cmp(&a.modified_secs))
                     .then_with(|| a.name.cmp(&b.name))
             });
         } else {
-            results.sort_unstable_by(|a, b| {
+            candidates.sort_unstable_by(|(_, a), (_, b)| {
                 b.modified_secs
                     .cmp(&a.modified_secs)
                     .then_with(|| b.score.cmp(&a.score))
             });
         }
-        results.truncate(cap);
+        candidates.truncate(cap);
+
+        // Generate highlighted snippets ONLY for the surviving <= cap winners (avoids re-tokenizing
+        // discarded over-fetched documents).
+        let need_snippets = body_snippet_gen.is_some() || name_snippet_gen.is_some();
+        let results: Vec<SearchResult> = candidates
+            .into_iter()
+            .map(|(doc_addr, mut item)| {
+                if need_snippets {
+                    if let Ok(doc) = searcher.doc::<TantivyDocument>(doc_addr) {
+                        item.snippet = body_snippet_gen
+                            .as_ref()
+                            .and_then(|gen| {
+                                let s = gen.snippet_from_doc(&doc);
+                                snippet_to_parts(s.fragment(), s.highlighted())
+                            })
+                            .or_else(|| {
+                                name_snippet_gen.as_ref().and_then(|gen| {
+                                    let s = gen.snippet_from_doc(&doc);
+                                    snippet_to_parts(s.fragment(), s.highlighted())
+                                })
+                            });
+                    }
+                }
+                item
+            })
+            .collect();
 
         SearchResponse {
             items: results,

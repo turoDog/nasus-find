@@ -19,7 +19,10 @@ pub use compact::{
     CompactNode, FileIndex, IndexMemoryStats, NodeInsertMeta, NtfsSnapshotIngestor, NO_PARENT,
 };
 pub use engine::{SearchEngine, DEFAULT_RESULT_LIMIT, MAX_RESULT_LIMIT};
-pub use fs_scanner::{default_scan_roots, entry_from_path, scan_roots, scan_roots_compact};
+pub use fs_scanner::{
+    default_scan_roots, entry_from_path, is_skipped_dir_name, path_has_skipped_dir, scan_roots,
+    scan_roots_compact,
+};
 pub use fts::{
     is_supported_knowledge_file, tokenize_fts_query_terms, CjkMixedTokenizer, FtsEngine, FtsStats,
     FtsSyncReport, FTS_SCHEMA_VERSION, FTS_WRITER_BUDGET_BYTES,
@@ -49,7 +52,7 @@ pub use storage::{
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use tempfile::tempdir;
 
     fn sample_engine() -> SearchEngine {
@@ -111,8 +114,7 @@ mod tests {
         let res = engine.search("usj", 10);
         assert_eq!(res.items.len(), 2);
         assert_eq!(
-            res.items[0].path,
-            r"D:\projects\demo\UserService.java",
+            res.items[0].path, r"D:\projects\demo\UserService.java",
             "workspace file must outrank node_modules noise"
         );
         assert!(res.items[0].score > res.items[1].score);
@@ -154,7 +156,11 @@ mod tests {
         fs::create_dir_all(repo_dir.join(".git")).unwrap();
         fs::create_dir_all(repo_dir.join("node_modules").join("dep")).unwrap();
         fs::write(repo_dir.join("README.md"), "# Hello Nasus Find\n").unwrap();
-        fs::write(repo_dir.join("node_modules").join("dep").join("junk.js"), "x").unwrap();
+        fs::write(
+            repo_dir.join("node_modules").join("dep").join("junk.js"),
+            "x",
+        )
+        .unwrap();
         fs::write(repo_dir.join("bin.dat"), [0u8, 1, 2, 3, 4]).unwrap();
 
         let entries = scan_roots(&[tmp.path().to_path_buf()], 1000);
@@ -180,8 +186,12 @@ mod tests {
         let dir_preview = read_preview(&repo_dir, 1024);
         assert_eq!(dir_preview.kind, ItemKind::Project);
         let dir_entries = dir_preview.dir_entries.unwrap();
-        assert!(dir_entries.iter().any(|e| e.name == "README.md" && !e.is_dir));
-        assert!(dir_entries.iter().any(|e| e.name == "node_modules" && e.is_dir));
+        assert!(dir_entries
+            .iter()
+            .any(|e| e.name == "README.md" && !e.is_dir));
+        assert!(dir_entries
+            .iter()
+            .any(|e| e.name == "node_modules" && e.is_dir));
         assert!(dir_entries[0].is_dir, "directories must sort before files");
 
         // Image preview returns inline base64 data URL safely
@@ -764,8 +774,17 @@ mod tests {
         let build_started = Instant::now();
         let mut files = FileIndex::with_capacity(TOTAL_FILES + DIR_COUNT + 64, TOTAL_FILES * 22);
 
-        let c_root = files.ensure_dir_segments(&["C:".to_string(), "Windows".to_string(), "WinSxS".to_string()], 0, false);
-        let d_proj = files.ensure_dir_segments(&["D:".to_string(), "projects".to_string()], 1, true);
+        let c_root = files.ensure_dir_segments(
+            &[
+                "C:".to_string(),
+                "Windows".to_string(),
+                "WinSxS".to_string(),
+            ],
+            0,
+            false,
+        );
+        let d_proj =
+            files.ensure_dir_segments(&["D:".to_string(), "projects".to_string()], 1, true);
 
         let mut dirs = Vec::with_capacity(DIR_COUNT);
         for d in 0..DIR_COUNT {
@@ -790,7 +809,9 @@ mod tests {
             dirs.push((id, ws));
         }
 
-        let exts = ["rs", "ts", "tsx", "java", "json", "md", "dll", "png", "toml", "log"];
+        let exts = [
+            "rs", "ts", "tsx", "java", "json", "md", "dll", "png", "toml", "log",
+        ];
         for i in 0..TOTAL_FILES {
             let (dir_id, ws) = dirs[i % DIR_COUNT];
             let ext = exts[i % exts.len()];
@@ -804,7 +825,11 @@ mod tests {
             } else {
                 format!("module_file_{i}.{ext}")
             };
-            let ts = if i % 50 == 0 { NOW - 600 } else { NOW - 10 * 86_400 };
+            let ts = if i % 50 == 0 {
+                NOW - 600
+            } else {
+                NOW - 10 * 86_400
+            };
             let size = ((i as u64) % 4096) * 512;
             files.insert_child_bulk(
                 dir_id,
@@ -822,7 +847,12 @@ mod tests {
         let build_ms = build_started.elapsed().as_millis();
         let mut engine = SearchEngine::new();
         engine.set_full_disk_mode(true);
-        engine.replace_compact_index(files, vec![], vec![r"D:\projects".to_string()], build_ms as u64);
+        engine.replace_compact_index(
+            files,
+            vec![],
+            vec![r"D:\projects".to_string()],
+            build_ms as u64,
+        );
 
         let mem = engine.memory_usage();
         let total_mb = mem.total_bytes as f64 / (1024.0 * 1024.0);
@@ -870,7 +900,10 @@ mod tests {
         use std::collections::HashMap;
 
         // Tokenizer query sanity check: CJK >=2 chars uses Bigrams, 1 char uses Unigram, ASCII lowercased
-        assert_eq!(tokenize_fts_query_terms("分布式锁"), vec!["分布", "布式", "式锁"]);
+        assert_eq!(
+            tokenize_fts_query_terms("分布式锁"),
+            vec!["分布", "布式", "式锁"]
+        );
         assert_eq!(tokenize_fts_query_terms("锁"), vec!["锁"]);
         assert_eq!(
             tokenize_fts_query_terms("Redis 分布式锁"),
@@ -949,7 +982,10 @@ mod tests {
         let res_lock = fts.search(&q_lock.fts, &empty_frecency, 10);
         assert_eq!(res_lock.items.len(), 1);
         assert_eq!(res_lock.items[0].kind, ItemKind::AiSession);
-        let snippet = res_lock.items[0].snippet.as_ref().expect("expected highlight snippet");
+        let snippet = res_lock.items[0]
+            .snippet
+            .as_ref()
+            .expect("expected highlight snippet");
         assert!(
             snippet.iter().any(|p| p.hit && p.text.contains("分布式锁")),
             "expected merged CJK highlight containing 分布式锁, got {snippet:?}"
@@ -998,7 +1034,11 @@ mod tests {
 
         // Incremental single-file update & deletion
         let doc_new = notes_dir.join("增量笔记.md");
-        fs::write(&doc_new, "# 增量测试\n\n独一无二的词元 QuantumIndexToken。\n").unwrap();
+        fs::write(
+            &doc_new,
+            "# 增量测试\n\n独一无二的词元 QuantumIndexToken。\n",
+        )
+        .unwrap();
         fs::remove_file(&doc_old).unwrap();
         let changed = fts
             .apply_knowledge_paths(&[doc_new.clone(), doc_old.clone()])
@@ -1034,11 +1074,148 @@ mod tests {
         let notes = tmp.path().join("notes");
         fs::create_dir_all(&notes).unwrap();
         fs::write(notes.join("hello.md"), "恢复后的全新全文索引文档").unwrap();
-        let report = fts.sync_sources_with_home(&[notes], None, 10, false).unwrap();
+        let report = fts
+            .sync_sources_with_home(&[notes], None, 10, false)
+            .unwrap();
         assert_eq!(report.total_docs, 1);
 
         let q = ParsedQuery::parse("fts:全文索引");
         let res = fts.search(&q.fts, &std::collections::HashMap::new(), 5);
         assert_eq!(res.items.len(), 1);
+    }
+
+    #[test]
+    fn path_has_skipped_dir_filters_build_and_vcs_dirs() {
+        assert!(path_has_skipped_dir(Path::new(
+            r"D:\projects\demo\.git\objects\aa\1234"
+        )));
+        assert!(path_has_skipped_dir(Path::new(
+            r"D:\projects\demo\node_modules\react\index.js"
+        )));
+        assert!(path_has_skipped_dir(Path::new(
+            r"D:\projects\demo\TARGET\debug\app.exe"
+        )));
+        assert!(path_has_skipped_dir(Path::new(
+            r"D:\projects\demo\.venv\Lib\site-packages\pkg.py"
+        )));
+        assert!(path_has_skipped_dir(Path::new(
+            r"D:\projects\demo\__pycache__\mod.cpython-312.pyc"
+        )));
+        assert!(!path_has_skipped_dir(Path::new(
+            r"D:\projects\demo\src\target_helper.rs"
+        )));
+        assert!(!path_has_skipped_dir(Path::new(
+            r"D:\docs\architecture\notes.md"
+        )));
+    }
+
+    #[test]
+    fn scan_roots_compact_prunes_overlapping_roots_without_duplicates() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        let sub = root.join("nested");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(root.join("top.rs"), "fn top() {}").unwrap();
+        fs::write(sub.join("inner.rs"), "fn inner() {}").unwrap();
+
+        let idx = scan_roots_compact(&[root.clone(), sub.clone()], 1_000);
+        let mut engine = SearchEngine::new();
+        engine.replace_compact_index(idx, Vec::new(), vec![root.to_string_lossy().to_string()], 1);
+
+        let res = engine.search("inner.rs", 10);
+        assert_eq!(res.items.len(), 1);
+        assert_eq!(res.items[0].name, "inner.rs");
+
+        let all_rs = engine.search("ext:rs", 10);
+        assert_eq!(all_rs.items.len(), 2);
+    }
+
+    #[test]
+    fn parallel_scan_pool_and_non_ascii_fast_path_match_accurately() {
+        let mut files = FileIndex::with_capacity(40_100, 1_200_000);
+        let dir_meta = NodeInsertMeta {
+            kind: ItemKind::Directory,
+            size_bytes: 0,
+            modified_secs: 100,
+            volume_id: 0,
+            is_workspace: true,
+        };
+        let root_id = files.insert_child_bulk(NO_PARENT, "D:", dir_meta);
+        let proj_id = files.insert_child_bulk(root_id, "workspace", dir_meta);
+        let mut bucket_dirs = Vec::with_capacity(40);
+        for b in 0..40u32 {
+            bucket_dirs.push(files.insert_child_bulk(proj_id, &format!("pkg_{b:02}"), dir_meta));
+        }
+
+        // Insert 40,000 ASCII files to exercise the persistent parallel ScanPool (> 32,768 nodes)
+        for i in 0..40_000u32 {
+            let parent = bucket_dirs[(i % 40) as usize];
+            files.insert_child_bulk(
+                parent,
+                &format!("module_{i:05}.rs"),
+                NodeInsertMeta {
+                    kind: ItemKind::File,
+                    size_bytes: 1024,
+                    modified_secs: 1_700_000_000 + (i % 10_000) as u64,
+                    volume_id: 0,
+                    is_workspace: true,
+                },
+            );
+        }
+        // Insert a couple of Chinese-named files to exercise the non-ASCII fast skip path
+        files.insert_child_bulk(
+            bucket_dirs[3],
+            "核心检索架构设计.md",
+            NodeInsertMeta {
+                kind: ItemKind::File,
+                size_bytes: 4096,
+                modified_secs: 1_700_050_000,
+                volume_id: 0,
+                is_workspace: true,
+            },
+        );
+        files.insert_child_bulk(
+            bucket_dirs[7],
+            "AlphaBetaController.ts",
+            NodeInsertMeta {
+                kind: ItemKind::File,
+                size_bytes: 2048,
+                modified_secs: 1_700_040_000,
+                volume_id: 0,
+                is_workspace: true,
+            },
+        );
+
+        let mut engine = SearchEngine::new();
+        engine.replace_compact_index(files, Vec::new(), vec![r"D:\workspace".to_string()], 5);
+
+        // Repeated parallel queries via `search_parsed`
+        let q_cn = ParsedQuery::parse("架构设计");
+        let res_cn = engine.search_parsed(&q_cn, 10);
+        assert_eq!(res_cn.items.len(), 1);
+        assert_eq!(res_cn.items[0].name, "核心检索架构设计.md");
+
+        let q_exact = ParsedQuery::parse("module_39999.rs");
+        let res_exact = engine.search_parsed(&q_exact, 10);
+        assert_eq!(res_exact.items.len(), 1);
+        assert_eq!(res_exact.items[0].name, "module_39999.rs");
+
+        let q_camel = ParsedQuery::parse("abc");
+        let res_camel = engine.search_parsed(&q_camel, 10);
+        assert!(res_camel
+            .items
+            .iter()
+            .any(|i| i.name == "AlphaBetaController.ts"));
+
+        // Verify frecency_arc shares data cleanly and survives subsequent mutation via Arc::make_mut
+        let hit_path = res_cn.items[0].path.clone();
+        engine.record_open(&hit_path);
+        let snap1 = engine.frecency_arc();
+        assert_eq!(snap1.len(), 1);
+        engine.record_open(&hit_path);
+        let snap2 = engine.frecency_arc();
+        assert_eq!(snap2.values().next().copied(), Some(2));
+        // Original snapshot remains immutable
+        assert_eq!(snap1.values().next().copied(), Some(1));
     }
 }

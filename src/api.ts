@@ -592,6 +592,13 @@ export async function onOverlayShown(cb: () => void): Promise<UnlistenFn> {
   return listen("overlay-shown", () => cb());
 }
 
+export async function onOverlayHidden(cb: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen("overlay-hidden", () => cb());
+}
+
 export async function onIndexUpdated(cb: () => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};

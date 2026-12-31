@@ -309,7 +309,10 @@ fn parse_date_bounds(raw: &str) -> Option<(u64, u64)> {
             let y: i64 = parts[0].parse().ok()?;
             let start = days_from_civil(y, 1, 1)?;
             let end = days_from_civil(y + 1, 1, 1)?;
-            Some(((start * 86_400).max(0) as u64, (end * 86_400 - 1).max(0) as u64))
+            Some((
+                (start * 86_400).max(0) as u64,
+                (end * 86_400 - 1).max(0) as u64,
+            ))
         }
         2 => {
             let y: i64 = parts[0].parse().ok()?;
@@ -317,7 +320,10 @@ fn parse_date_bounds(raw: &str) -> Option<(u64, u64)> {
             let start = days_from_civil(y, m, 1)?;
             let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
             let end = days_from_civil(ny, nm, 1)?;
-            Some(((start * 86_400).max(0) as u64, (end * 86_400 - 1).max(0) as u64))
+            Some((
+                (start * 86_400).max(0) as u64,
+                (end * 86_400 - 1).max(0) as u64,
+            ))
         }
         3 => {
             let y: i64 = parts[0].parse().ok()?;
@@ -511,8 +517,8 @@ fn tokenize_query(raw: &str) -> Vec<LexItem> {
             continue;
         }
         // Treat `|` as OR separator unless inside quotes or inside a `regex:` token.
-        let is_regex_token = cur.to_lowercase().starts_with("regex:")
-            || cur.to_lowercase().starts_with("!regex:");
+        let is_regex_token =
+            cur.to_lowercase().starts_with("regex:") || cur.to_lowercase().starts_with("!regex:");
         if !in_quotes && ch == '|' && !is_regex_token {
             flush(&mut cur, &mut token_quoted, &mut items);
             items.push(LexItem::Or);
@@ -527,7 +533,10 @@ fn tokenize_query(raw: &str) -> Vec<LexItem> {
 }
 
 fn expand_home_prefix(token: &str) -> String {
-    if let Some(rest) = token.strip_prefix("~/").or_else(|| token.strip_prefix("~\\")) {
+    if let Some(rest) = token
+        .strip_prefix("~/")
+        .or_else(|| token.strip_prefix("~\\"))
+    {
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             let base = home
                 .to_string_lossy()
@@ -793,7 +802,9 @@ impl ParsedQuery {
                                     // Push an impossible clause so broken regex does not flood all files
                                     current.terms.push(ClauseTerm {
                                         negated: false,
-                                        clause: FilterClause::Text("\0__invalid_regex__".to_string()),
+                                        clause: FilterClause::Text(
+                                            "\0__invalid_regex__".to_string(),
+                                        ),
                                     });
                                 }
                             }
@@ -1001,8 +1012,7 @@ pub fn build_entry(
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let ext = if kind == ItemKind::File {
-        path.extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
+        path.extension().map(|e| e.to_string_lossy().to_lowercase())
     } else {
         None
     };
@@ -1044,9 +1054,7 @@ pub fn build_ai_session_entry(
     modified_secs: u64,
 ) -> IndexedEntry {
     let path_str = transcript_path.to_string_lossy().into_owned();
-    let parent_dir = workspace_dir
-        .clone()
-        .unwrap_or_else(|| tool_source.clone());
+    let parent_dir = workspace_dir.clone().unwrap_or_else(|| tool_source.clone());
 
     let name_lower = title.to_lowercase();
     let path_lower = path_str.replace('\\', "/").to_lowercase();
@@ -1171,21 +1179,17 @@ fn eval_clause(entry: &IndexedEntry, clause: &FilterClause) -> Option<(i32, &'st
         }
         FilterClause::Exts(exts) => {
             let ext = entry.ext.as_deref()?;
-            exts.iter()
-                .any(|e| e == ext)
-                .then_some((160, "后缀筛选"))
+            exts.iter().any(|e| e == ext).then_some((160, "后缀筛选"))
         }
         FilterClause::NoExt => {
             (entry.kind == ItemKind::File && entry.ext.is_none()).then_some((160, "无后缀文件"))
         }
-        FilterClause::Size(range) => {
-            (entry.kind == ItemKind::File && range.contains(entry.size_bytes))
-                .then_some((140, "大小筛选"))
-        }
-        FilterClause::Modified(range) => {
-            (entry.modified_secs > 0 && range.contains(entry.modified_secs))
-                .then_some((140, "日期筛选"))
-        }
+        FilterClause::Size(range) => (entry.kind == ItemKind::File
+            && range.contains(entry.size_bytes))
+        .then_some((140, "大小筛选")),
+        FilterClause::Modified(range) => (entry.modified_secs > 0
+            && range.contains(entry.modified_secs))
+        .then_some((140, "日期筛选")),
         FilterClause::PathPrefix(prefix) => {
             let trimmed = prefix.trim_end_matches('/');
             let ok = entry.path_lower == trimmed
@@ -1233,8 +1237,7 @@ fn eval_negated_clause(entry: &IndexedEntry, clause: &FilterClause) -> bool {
             let norm = tok.replace('\\', "/");
             let hit = entry.name_lower.contains(&norm)
                 || entry.path_lower.contains(&norm)
-                || (entry.kind == ItemKind::AiSession
-                    && entry.search_text_lower.contains(&norm));
+                || (entry.kind == ItemKind::AiSession && entry.search_text_lower.contains(&norm));
             !hit
         }
         other => eval_clause(entry, other).is_none(),
@@ -1441,7 +1444,12 @@ fn ascii_is_subsequence_lower(needle_lower: &str, orig: &str) -> bool {
 }
 
 #[inline]
-fn name_contains_lower(name: &str, has_non_ascii: bool, needle_lower: &str, needle_is_ascii: bool) -> bool {
+fn name_contains_lower(
+    name: &str,
+    has_non_ascii: bool,
+    needle_lower: &str,
+    needle_is_ascii: bool,
+) -> bool {
     if needle_is_ascii {
         // Safe for ALL UTF-8 strings: non-ASCII UTF-8 bytes are always >= 0x80 and never collide with ASCII.
         ascii_contains_lower(name, needle_lower)
@@ -1455,7 +1463,12 @@ fn name_contains_lower(name: &str, has_non_ascii: bool, needle_lower: &str, need
 }
 
 #[inline]
-fn name_starts_with_lower(name: &str, has_non_ascii: bool, needle_lower: &str, needle_is_ascii: bool) -> bool {
+fn name_starts_with_lower(
+    name: &str,
+    has_non_ascii: bool,
+    needle_lower: &str,
+    needle_is_ascii: bool,
+) -> bool {
     if needle_is_ascii {
         ascii_starts_with_lower(name, needle_lower)
     } else if !has_non_ascii {
@@ -1586,6 +1599,9 @@ pub struct PreparedCompactQuery {
     /// every matching node MUST satisfy `(char_mask & mask) == mask`, enabling an L2-cache-resident
     /// 4-byte/node pre-scan that skips `CompactNode` and `StringArena` altogether.
     pub fast_char_mask: Option<u32>,
+    /// When single-branch query has a required non-ASCII text term whose `dir_matched` is empty,
+    /// every matching node MUST have `FLAG_HAS_NON_ASCII` set (skips pure-ASCII filenames in 1 bit-test).
+    pub require_non_ascii_name: bool,
 }
 
 impl PreparedCompactQuery {
@@ -1623,8 +1639,8 @@ impl PreparedCompactQuery {
                         if !term.negated && target_dir.is_none() {
                             impossible = true;
                         }
-                        let dir_matched = target_dir
-                            .map(|tid| precompute_dir_descendants(index, tid));
+                        let dir_matched =
+                            target_dir.map(|tid| precompute_dir_descendants(index, tid));
                         PreparedClause::PathPrefix {
                             target_dir,
                             dir_matched,
@@ -1633,7 +1649,11 @@ impl PreparedCompactQuery {
                     FilterClause::PathContains(frag) => {
                         let is_ascii = frag.is_ascii();
                         let has_slash = frag.contains('/');
-                        let char_mask = if has_slash { 0 } else { compute_ascii_mask(frag) };
+                        let char_mask = if has_slash {
+                            0
+                        } else {
+                            compute_ascii_mask(frag)
+                        };
                         let tail = frag
                             .rsplit_once('/')
                             .map(|(_, t)| t.to_string())
@@ -1696,33 +1716,70 @@ impl PreparedCompactQuery {
                 });
             }
 
+            terms.sort_by_key(|t| match (t.negated, &t.clause) {
+                (
+                    false,
+                    PreparedClause::ExtIds(_)
+                    | PreparedClause::NoExt
+                    | PreparedClause::Kind(_)
+                    | PreparedClause::Category(_)
+                    | PreparedClause::Modified(_)
+                    | PreparedClause::Size(_),
+                ) => 0u8,
+                (false, PreparedClause::PathPrefix { .. }) => 1u8,
+                (
+                    true,
+                    PreparedClause::ExtIds(_)
+                    | PreparedClause::NoExt
+                    | PreparedClause::Kind(_)
+                    | PreparedClause::Category(_)
+                    | PreparedClause::Modified(_)
+                    | PreparedClause::Size(_)
+                    | PreparedClause::PathPrefix { .. },
+                ) => 2u8,
+                (false, PreparedClause::Text(_) | PreparedClause::PathContains(_)) => 3u8,
+                (true, PreparedClause::Text(_) | PreparedClause::PathContains(_)) => 4u8,
+                _ => 5u8,
+            });
+
             branches.push(PreparedBranch { impossible, terms });
         }
 
         let skip_files_entirely = !branches.is_empty() && branches.iter().all(|b| b.impossible);
 
-        let fast_char_mask = if branches.len() == 1 && !branches[0].impossible {
-            let mut combined = 0u32;
-            for term in &branches[0].terms {
-                if !term.negated {
-                    if let PreparedClause::Text(spec) = &term.clause {
-                        if !spec.path.has_slash && spec.path.dir_matched.is_none() {
-                            combined |= spec.path.char_mask;
+        let (fast_char_mask, require_non_ascii_name) =
+            if branches.len() == 1 && !branches[0].impossible {
+                let mut combined = 0u32;
+                let mut need_non_ascii = false;
+                for term in &branches[0].terms {
+                    if !term.negated {
+                        if let PreparedClause::Text(spec) = &term.clause {
+                            if !spec.path.has_slash && spec.path.dir_matched.is_none() {
+                                combined |= spec.path.char_mask;
+                                if !spec.path.is_ascii {
+                                    need_non_ascii = true;
+                                }
+                            }
                         }
                     }
                 }
-            }
-            (combined != 0).then_some(combined)
-        } else {
-            None
-        };
+                ((combined != 0).then_some(combined), need_non_ascii)
+            } else {
+                (None, false)
+            };
 
         Self {
             branches,
             has_text_terms: parsed.has_text_terms,
             skip_files_entirely,
             fast_char_mask,
+            require_non_ascii_name,
         }
+    }
+
+    #[inline]
+    pub fn is_empty_query(&self) -> bool {
+        self.branches.is_empty()
     }
 
     #[inline]
@@ -1735,22 +1792,21 @@ impl PreparedCompactQuery {
         full_disk_mode: bool,
         scratch: &mut String,
     ) -> Option<(i32, &'static str)> {
-        let frecency_bonus = (frecency_hits.saturating_mul(45)).min(450) as i32;
-        let kind_bonus = match node.kind() {
-            ItemKind::Project => 90,
-            ItemKind::File => 15,
-            ItemKind::Directory => 0,
-            ItemKind::AiSession => 55,
-        };
-        let workspace_bonus = if full_disk_mode && node.is_workspace() {
-            140
-        } else {
-            0
-        };
-        let depth_penalty = (node.depth as i32).min(15) * 4;
-        let noise_penalty = node.noise_penalty();
-
         if self.branches.is_empty() {
+            let frecency_bonus = (frecency_hits.saturating_mul(45)).min(450) as i32;
+            let kind_bonus = match node.kind() {
+                ItemKind::Project => 90,
+                ItemKind::File => 15,
+                ItemKind::Directory => 0,
+                ItemKind::AiSession => 55,
+            };
+            let workspace_bonus = if full_disk_mode && node.is_workspace() {
+                140
+            } else {
+                0
+            };
+            let depth_penalty = (node.depth as i32).min(15) * 4;
+            let noise_penalty = node.noise_penalty();
             let base =
                 200 + kind_bonus + workspace_bonus + frecency_bonus - noise_penalty - depth_penalty;
             let reason = if frecency_hits > 0 {
@@ -1779,6 +1835,21 @@ impl PreparedCompactQuery {
         }
 
         let (branch_score, mut reason) = best_branch?;
+        let frecency_bonus = (frecency_hits.saturating_mul(45)).min(450) as i32;
+        let kind_bonus = match node.kind() {
+            ItemKind::Project => 90,
+            ItemKind::File => 15,
+            ItemKind::Directory => 0,
+            ItemKind::AiSession => 55,
+        };
+        let workspace_bonus = if full_disk_mode && node.is_workspace() {
+            140
+        } else {
+            0
+        };
+        let depth_penalty = (node.depth as i32).min(15) * 4;
+        let noise_penalty = node.noise_penalty();
+
         if !self.has_text_terms && reason == "类型筛选" {
             reason = if frecency_hits > 0 {
                 "高频访问"
@@ -1877,9 +1948,22 @@ fn precompute_dir_contains_segment(
             return matched.get(idx);
         }
         let node = index.node(dir_id);
-        let name = index.node_name(node);
-        let hit = if name_contains_lower(name, node.has_non_ascii(), needle_lower, needle_is_ascii)
-        {
+        let hit = if !needle_is_ascii && !node.has_non_ascii() {
+            mark(
+                index,
+                node.parent_id,
+                needle_lower,
+                needle_is_ascii,
+                visited,
+                matched,
+                guard + 1,
+            )
+        } else if name_contains_lower(
+            index.node_name(node),
+            node.has_non_ascii(),
+            needle_lower,
+            needle_is_ascii,
+        ) {
             true
         } else {
             mark(
@@ -1944,7 +2028,15 @@ fn precompute_dir_contains_slash(
             return matched.get(idx);
         }
         let parent = index.node(dir_id).parent_id;
-        let hit = if mark(index, parent, frag_lower, visited, matched, scratch, guard + 1) {
+        let hit = if mark(
+            index,
+            parent,
+            frag_lower,
+            visited,
+            matched,
+            scratch,
+            guard + 1,
+        ) {
             true
         } else {
             index.reconstruct_path_lower_into(dir_id, scratch);
@@ -2055,22 +2147,27 @@ fn score_compact_text(
     let token_norm = p.pattern.as_str();
 
     if p.is_ascii {
-        // Zero-allocation UTF-8 ASCII fast path (valid for both ASCII and CJK filenames!).
-        if ascii_eq_lower(name, token_norm) {
-            return Some((1000, "精确命中"));
-        }
-        if ascii_starts_with_lower(name, token_norm) {
-            return Some((740, "前缀命中"));
-        }
-        if ascii_contains_lower(name, token_norm) {
-            return Some((560, "文件名"));
-        }
-        if spec.all_alnum {
-            if let Some(s) = camel_initials_score(name, non_ascii, token_norm) {
-                return Some((s, "驼峰缩写"));
+        // Every exact / prefix / substring / camel-initials ASCII match is mathematically an
+        // ordered subsequence of `name`. Checking subsequence once rejects false-positive Bloom
+        // hits (e.g. `module_file_*.json` for `usj`) in a single tight pass instead of 3 scans.
+        let is_subseq = ascii_is_subsequence_lower(token_norm, name);
+        if is_subseq {
+            if ascii_eq_lower(name, token_norm) {
+                return Some((1000, "精确命中"));
+            }
+            if ascii_starts_with_lower(name, token_norm) {
+                return Some((740, "前缀命中"));
+            }
+            if ascii_contains_lower(name, token_norm) {
+                return Some((560, "文件名"));
+            }
+            if spec.all_alnum {
+                if let Some(s) = camel_initials_score(name, non_ascii, token_norm) {
+                    return Some((s, "驼峰缩写"));
+                }
             }
         }
-        if token_norm.len() >= 2 {
+        if non_ascii && token_norm.len() >= 2 {
             if let Some((py_full, py_initials)) = index.node_pinyin(node) {
                 if py_initials.starts_with(token_norm) {
                     return Some((480, "拼音首字母"));
@@ -2088,7 +2185,7 @@ fn score_compact_text(
                 return Some((280, "路径命中"));
             }
         }
-        if token_norm.len() >= 2 && ascii_is_subsequence_lower(token_norm, name) {
+        if is_subseq && token_norm.len() >= 2 {
             return Some((210, "模糊匹配"));
         }
         return None;
@@ -2152,24 +2249,21 @@ fn eval_prepared_clause(
             };
             ok.then_some((120, "类型筛选"))
         }
-        PreparedClause::Category(cat) => {
-            (node.kind() == ItemKind::File && index.exts.matches_category(node.ext_id, *cat))
-                .then_some((150, "类别筛选"))
-        }
+        PreparedClause::Category(cat) => (node.kind() == ItemKind::File
+            && index.exts.matches_category(node.ext_id, *cat))
+        .then_some((150, "类别筛选")),
         PreparedClause::ExtIds(ids) => {
             (node.ext_id != NO_EXT && ids.contains(&node.ext_id)).then_some((160, "后缀筛选"))
         }
         PreparedClause::NoExt => {
             (node.kind() == ItemKind::File && node.ext_id == NO_EXT).then_some((160, "无后缀文件"))
         }
-        PreparedClause::Size(range) => {
-            (node.kind() == ItemKind::File && range.contains(node.size_bytes))
-                .then_some((140, "大小筛选"))
-        }
-        PreparedClause::Modified(range) => {
-            (node.modified_secs > 0 && range.contains(node.modified_secs as u64))
-                .then_some((140, "日期筛选"))
-        }
+        PreparedClause::Size(range) => (node.kind() == ItemKind::File
+            && range.contains(node.size_bytes))
+        .then_some((140, "大小筛选")),
+        PreparedClause::Modified(range) => (node.modified_secs > 0
+            && range.contains(node.modified_secs as u64))
+        .then_some((140, "日期筛选")),
         PreparedClause::PathPrefix {
             target_dir,
             dir_matched,
@@ -2225,7 +2319,9 @@ fn eval_prepared_negated(
     scratch: &mut String,
 ) -> bool {
     match clause {
-        PreparedClause::Text(spec) => !node_path_contains(index, node_id, node, &spec.path, scratch),
+        PreparedClause::Text(spec) => {
+            !node_path_contains(index, node_id, node, &spec.path, scratch)
+        }
         other => eval_prepared_clause(index, node_id, node, other, scratch).is_none(),
     }
 }
@@ -2242,51 +2338,20 @@ fn score_prepared_branch(
     let mut best_reason = "精确筛选";
     let mut best_score = -1;
 
-    // Pass 1: cheap structural & negated checks short-circuit before text/regex checks.
+    // Terms are pre-sorted by selectivity/cost in `PreparedCompactQuery::new`, so a single
+    // short-circuiting pass replaces dual structural + text loops on every scanned node.
     for term in &branch.terms {
         if term.negated {
             if !eval_prepared_negated(index, node_id, node, &term.clause, scratch) {
                 return None;
             }
-            continue;
-        }
-        match &term.clause {
-            PreparedClause::Kind(_)
-            | PreparedClause::Category(_)
-            | PreparedClause::ExtIds(_)
-            | PreparedClause::NoExt
-            | PreparedClause::Size(_)
-            | PreparedClause::Modified(_) => {
-                let (s, r) = eval_prepared_clause(index, node_id, node, &term.clause, scratch)?;
-                filter_score += s;
-                if s > best_score {
-                    best_score = s;
-                    best_reason = r;
-                }
+        } else {
+            let (s, r) = eval_prepared_clause(index, node_id, node, &term.clause, scratch)?;
+            filter_score += s;
+            if s > best_score {
+                best_score = s;
+                best_reason = r;
             }
-            _ => {}
-        }
-    }
-
-    // Pass 2: path, wildcard, regex, and fuzzy text matching.
-    for term in &branch.terms {
-        if term.negated {
-            continue;
-        }
-        match &term.clause {
-            PreparedClause::PathPrefix { .. }
-            | PreparedClause::PathContains(_)
-            | PreparedClause::Wildcard { .. }
-            | PreparedClause::Regex(_)
-            | PreparedClause::Text(_) => {
-                let (s, r) = eval_prepared_clause(index, node_id, node, &term.clause, scratch)?;
-                filter_score += s;
-                if s > best_score {
-                    best_score = s;
-                    best_reason = r;
-                }
-            }
-            _ => {}
         }
     }
 

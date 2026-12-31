@@ -1,4 +1,7 @@
 import {
+  lazy,
+  memo,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -30,6 +33,7 @@ import {
   getSettingsSnapshot,
   hideWindow,
   onIndexUpdated,
+  onOverlayHidden,
   onOverlayShown,
   rebuildIndex,
   searchItems,
@@ -51,9 +55,11 @@ import { getMessages, type Messages } from "./i18n";
 import { ImagePreview } from "./ImagePreview";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { SessionPreview } from "./SessionPreview";
-import { SettingsPanel } from "./SettingsPanel";
-import { SyntaxHelpModal } from "./SyntaxHelpModal";
-import { renderHighlightedLine, renderMatchedText } from "./syntax";
+import {
+  extractHighlightTerms,
+  renderHighlightedLine,
+  renderMatchedText,
+} from "./syntax";
 import type {
   DeveloperAction,
   DirPreviewEntry,
@@ -64,12 +70,22 @@ import type {
   SettingsSnapshot,
 } from "./types";
 
+const SettingsPanel = lazy(() =>
+  import("./SettingsPanel").then((m) => ({ default: m.SettingsPanel }))
+);
+const SyntaxHelpModal = lazy(() =>
+  import("./SyntaxHelpModal").then((m) => ({ default: m.SyntaxHelpModal }))
+);
+
 const SHOW_PREVIEW_STORAGE_KEY = "nasus-find-show-preview-v1";
 const SPLIT_RATIO_STORAGE_KEY = "nasus-find-split-ratio-v1";
 const MD_MODE_STORAGE_KEY = "nasus-find-md-mode-v1";
 const HISTORY_STORAGE_KEY = "nasus-find-history-v1";
 const DEFAULT_SPLIT_PCT = 44;
 const MAX_SEARCH_HISTORY = 20;
+const MAX_PREVIEW_CACHE = 20;
+const PREVIEW_DEBOUNCE_MS = 45;
+const FTS_QUERY_DEBOUNCE_MS = 75;
 
 interface FilterChip {
   raw: string;
@@ -229,18 +245,124 @@ function KindIcon({
   );
 }
 
+const ResultRow = memo(function ResultRow({
+  item,
+  idx,
+  selected,
+  highlightTerms,
+  setRef,
+  onSelect,
+  onOpen,
+}: {
+  item: SearchResult;
+  idx: number;
+  selected: boolean;
+  highlightTerms: string[];
+  setRef: (idx: number, el: HTMLButtonElement | null) => void;
+  onSelect: (idx: number) => void;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      ref={(el) => setRef(idx, el)}
+      type="button"
+      onClick={() => onSelect(idx)}
+      onDoubleClick={onOpen}
+      className="ui-transition relative w-full text-left flex items-start gap-2.5 px-2.5 py-2 rounded-[9px] hover:bg-[var(--bg-hover)]"
+      style={{
+        backgroundColor: selected ? "var(--bg-selected)" : undefined,
+        border: selected
+          ? "1px solid var(--border-hairline)"
+          : "1px solid transparent",
+        boxShadow: selected
+          ? "inset 0 1px 0 var(--specular-top)"
+          : undefined,
+      }}
+    >
+      <KindIcon kind={item.kind} selected={selected} />
+
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <div
+            className="truncate text-[13.5px] leading-5"
+            style={{
+              color: "var(--text-primary)",
+              fontWeight: selected ? 600 : 500,
+            }}
+          >
+            {renderMatchedText(item.name, highlightTerms)}
+          </div>
+          {idx < 9 && (
+            <span
+              className="kbd-chip shrink-0"
+              style={{
+                color: "var(--text-muted)",
+              }}
+              title={`Alt+${idx + 1}`}
+            >
+              {idx === 0 ? "Alt+1" : idx + 1}
+            </span>
+          )}
+        </div>
+
+        <div
+          className="mt-0.5 flex items-center gap-1.5 text-[12px] leading-4"
+          style={{ color: "var(--text-muted)" }}
+        >
+          <span className="truncate">
+            {item.kind === "ai_session" && item.subtitle
+              ? `${item.subtitle} · ${item.parentDir}`
+              : item.parentDir}
+          </span>
+          <span className="shrink-0">·</span>
+          <span className="shrink-0">{item.matchReason}</span>
+        </div>
+
+        {item.snippet && item.snippet.length > 0 && (
+          <p
+            className="mt-1.5 text-[12.5px] leading-[18px] line-clamp-2"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            {item.snippet.map((part, sIdx) =>
+              part.hit ? (
+                <mark
+                  key={sIdx}
+                  className="rounded px-1 font-medium"
+                  style={{
+                    backgroundColor: "var(--mark-bg)",
+                    color: "var(--mark-fg)",
+                  }}
+                >
+                  {part.text}
+                </mark>
+              ) : (
+                <span key={sIdx}>{part.text}</span>
+              )
+            )}
+          </p>
+        )}
+      </div>
+    </button>
+  );
+});
+
 export default function App() {
   const rootRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const openBtnRef = useRef<HTMLButtonElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const searchSeqRef = useRef(0);
+  const previewCacheRef = useRef<Map<string, PreviewPayload>>(new Map());
+  const toastTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   const [appearance, setAppearance] = useState<AppearancePrefs>(loadAppearancePrefs);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
   const resolvedTheme = resolveTheme(appearance.mode, systemTheme);
   const msg = useMemo(() => getMessages(appearance.language), [appearance.language]);
 
+  const [overlayHidden, setOverlayHidden] = useState(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -274,6 +396,7 @@ export default function App() {
 
   const selectedItem = results[selectedIndex] ?? null;
   const filterChips = useMemo(() => extractFilterChips(query, msg), [query, msg]);
+  const queryHighlightTerms = useMemo(() => extractHighlightTerms(query), [query]);
 
   const scopeTabs = useMemo(
     () => [
@@ -357,9 +480,24 @@ export default function App() {
 
   const showToast = useCallback((text: string) => {
     setToast(text);
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setToast((prev) => (prev === text ? null : prev));
     }, 2200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
   }, []);
 
   const refreshSettings = useCallback(async () => {
@@ -382,8 +520,10 @@ export default function App() {
 
   const runSearch = useCallback(
     async (q: string) => {
+      const seq = ++searchSeqRef.current;
       try {
         const res = await searchItems(q, 40);
+        if (seq !== searchSeqRef.current) return;
         setResults(res.items);
         setElapsedUs(res.elapsedUs);
         setQueryWarning(res.queryWarning ?? null);
@@ -391,11 +531,17 @@ export default function App() {
           res.items.length === 0 ? 0 : Math.min(prev, res.items.length - 1)
         );
       } catch (err) {
+        if (seq !== searchSeqRef.current) return;
         showToast(msg.toastSearchFailed(String(err)));
       }
     },
     [showToast, msg]
   );
+
+  const runSearchRef = useRef(runSearch);
+  runSearchRef.current = runSearch;
+  const queryRef = useRef(query);
+  queryRef.current = query;
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -404,30 +550,50 @@ export default function App() {
     void getActiveShortcut().then(setShortcutLabel).catch(() => {});
 
     let unlistenShown: (() => void) | undefined;
+    let unlistenHidden: (() => void) | undefined;
     let unlistenIndex: (() => void) | undefined;
 
     void onOverlayShown(() => {
+      setOverlayHidden(false);
       inputRef.current?.focus();
       inputRef.current?.select();
     }).then((fn) => {
       unlistenShown = fn;
     });
 
+    void onOverlayHidden(() => {
+      setOverlayHidden(true);
+    }).then((fn) => {
+      unlistenHidden = fn;
+    });
+
     void onIndexUpdated(() => {
+      previewCacheRef.current.clear();
       void refreshStats();
-      void runSearch(inputRef.current?.value ?? "");
+      void runSearchRef.current(inputRef.current?.value ?? queryRef.current);
     }).then((fn) => {
       unlistenIndex = fn;
     });
 
     return () => {
       unlistenShown?.();
+      unlistenHidden?.();
       unlistenIndex?.();
     };
-  }, [refreshStats, refreshSettings, runSearch]);
+  }, [refreshStats, refreshSettings]);
 
   useEffect(() => {
-    void runSearch(query);
+    const trimmed = query.trimStart().toLowerCase();
+    const isFtsQuery =
+      trimmed.startsWith("fts:") || trimmed.startsWith("content:");
+    if (!isFtsQuery) {
+      void runSearch(query);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runSearch(query);
+    }, FTS_QUERY_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
   }, [query, runSearch]);
 
   useEffect(() => {
@@ -440,29 +606,49 @@ export default function App() {
   const previewQuery = selectedItem?.kind === "ai_session" ? query : "";
 
   useEffect(() => {
-    if (!selectedItem) {
-      setPreview(null);
+    if (!selectedItem || !showPreview) {
+      if (!selectedItem) setPreview(null);
+      return;
+    }
+
+    const cacheKey = `${selectedItem.path}|${selectedItem.kind}|${selectedItem.modifiedSecs}|${previewQuery}`;
+    const cached = previewCacheRef.current.get(cacheKey);
+    if (cached) {
+      // Refresh LRU recency
+      previewCacheRef.current.delete(cacheKey);
+      previewCacheRef.current.set(cacheKey, cached);
+      setPreview(cached);
+      setPreviewLoading(false);
       return;
     }
 
     let cancelled = false;
-    setPreviewLoading(true);
-    void getPreview(selectedItem.path, selectedItem.kind, previewQuery)
-      .then((payload) => {
-        if (!cancelled) {
+    const timer = window.setTimeout(() => {
+      setPreviewLoading(true);
+      void getPreview(selectedItem.path, selectedItem.kind, previewQuery)
+        .then((payload) => {
+          if (cancelled) return;
+          if (!payload.error) {
+            previewCacheRef.current.set(cacheKey, payload);
+            if (previewCacheRef.current.size > MAX_PREVIEW_CACHE) {
+              const oldest = previewCacheRef.current.keys().next().value;
+              if (oldest !== undefined) previewCacheRef.current.delete(oldest);
+            }
+          }
           setPreview(payload);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setPreviewLoading(false);
-        }
-      });
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setPreviewLoading(false);
+          }
+        });
+    }, PREVIEW_DEBOUNCE_MS);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [selectedItem, previewQuery]);
+  }, [selectedItem, previewQuery, showPreview]);
 
   const copyArbitraryText = useCallback(
     (text: string, label: string) => {
@@ -491,7 +677,13 @@ export default function App() {
         try {
           await navigator.clipboard.writeText(copyTarget);
           setCopied(true);
-          window.setTimeout(() => setCopied(false), 1400);
+          if (copiedTimerRef.current !== null) {
+            window.clearTimeout(copiedTimerRef.current);
+          }
+          copiedTimerRef.current = window.setTimeout(() => {
+            copiedTimerRef.current = null;
+            setCopied(false);
+          }, 1400);
           await executeAction(selectedItem.path, "record_copy");
           showToast(copyLabel);
         } catch {
@@ -834,10 +1026,36 @@ export default function App() {
     msg,
   ]);
 
+  const handleOpenDirEntry = useCallback(
+    (ent: DirPreviewEntry) => {
+      void handleOpenPathDirect(ent.path);
+    },
+    [handleOpenPathDirect]
+  );
+
+  const setResultItemRef = useCallback(
+    (idx: number, el: HTMLButtonElement | null) => {
+      itemRefs.current[idx] = el;
+    },
+    []
+  );
+
+  const handleOpenSelected = useCallback(() => {
+    void handleAction("open");
+  }, [handleAction]);
+
   const previewLines = useMemo(() => {
     if (!preview?.content) return [];
     return preview.content.split(/\r?\n/).slice(0, 260);
   }, [preview]);
+
+  const highlightedPreviewLines = useMemo(
+    () =>
+      previewLines.map((line) =>
+        renderHighlightedLine(line, preview?.language ?? null)
+      ),
+    [previewLines, preview?.language]
+  );
 
   // Shared preview reading body
   const renderPreviewBody = () => {
@@ -889,7 +1107,7 @@ export default function App() {
           truncated={preview.truncated}
           msg={msg}
           onDrillDown={handleDirDrillDown}
-          onOpenEntry={(ent) => void handleOpenPathDirect(ent.path)}
+          onOpenEntry={handleOpenDirEntry}
         />
       );
     }
@@ -931,7 +1149,7 @@ export default function App() {
             wrapLines ? "w-full" : "min-w-max"
           }`}
         >
-          {previewLines.map((line, i) => (
+          {highlightedPreviewLines.map((highlighted, i) => (
             <div key={i} className="flex">
               <span
                 className="w-9 shrink-0 pr-3 text-right select-none"
@@ -945,7 +1163,7 @@ export default function App() {
                 }`}
                 style={{ color: "var(--text-primary)" }}
               >
-                {renderHighlightedLine(line, preview?.language ?? null)}
+                {highlighted}
               </pre>
             </div>
           ))}
@@ -1055,94 +1273,18 @@ export default function App() {
 
     return (
       <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5">
-        {results.map((item, idx) => {
-          const selected = idx === selectedIndex;
-          return (
-            <button
-              key={item.id}
-              ref={(el) => {
-                itemRefs.current[idx] = el;
-              }}
-              type="button"
-              onClick={() => setSelectedIndex(idx)}
-              onDoubleClick={() => void handleAction("open")}
-              className="ui-transition relative w-full text-left flex items-start gap-2.5 px-2.5 py-2 rounded-[9px] hover:bg-[var(--bg-hover)]"
-              style={{
-                backgroundColor: selected ? "var(--bg-selected)" : undefined,
-                border: selected
-                  ? "1px solid var(--border-hairline)"
-                  : "1px solid transparent",
-                boxShadow: selected
-                  ? "inset 0 1px 0 var(--specular-top)"
-                  : undefined,
-              }}
-            >
-              <KindIcon kind={item.kind} selected={selected} />
-
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <div
-                    className="truncate text-[13.5px] leading-5"
-                    style={{
-                      color: "var(--text-primary)",
-                      fontWeight: selected ? 600 : 500,
-                    }}
-                  >
-                    {renderMatchedText(item.name, query)}
-                  </div>
-                  {idx < 9 && (
-                    <span
-                      className="kbd-chip shrink-0"
-                      style={{
-                        color: "var(--text-muted)",
-                      }}
-                      title={`Alt+${idx + 1}`}
-                    >
-                      {idx === 0 ? "Alt+1" : idx + 1}
-                    </span>
-                  )}
-                </div>
-
-                <div
-                  className="mt-0.5 flex items-center gap-1.5 text-[12px] leading-4"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  <span className="truncate">
-                    {item.kind === "ai_session" && item.subtitle
-                      ? `${item.subtitle} · ${item.parentDir}`
-                      : item.parentDir}
-                  </span>
-                  <span className="shrink-0">·</span>
-                  <span className="shrink-0">{item.matchReason}</span>
-                </div>
-
-                {item.snippet && item.snippet.length > 0 && (
-                  <p
-                    className="mt-1.5 text-[12.5px] leading-[18px] line-clamp-2"
-                    style={{ color: "var(--text-secondary)" }}
-                  >
-                    {item.snippet.map((part, sIdx) =>
-                      part.hit ? (
-                        <mark
-                          key={sIdx}
-                          className="rounded px-1 font-medium"
-                          style={{
-                            backgroundColor: "var(--mark-bg)",
-                            color: "var(--mark-fg)",
-                          }}
-                        >
-                          {part.text}
-                        </mark>
-                      ) : (
-                        <span key={sIdx}>{part.text}</span>
-                      )
-                    )}
-                  </p>
-                )}
-              </div>
-            </button>
-          );
-        })}
+        {results.map((item, idx) => (
+          <ResultRow
+            key={item.id}
+            item={item}
+            idx={idx}
+            selected={idx === selectedIndex}
+            highlightTerms={queryHighlightTerms}
+            setRef={setResultItemRef}
+            onSelect={setSelectedIndex}
+            onOpen={handleOpenSelected}
+          />
+        ))}
       </div>
     );
   };
@@ -1264,7 +1406,11 @@ export default function App() {
         boxShadow: "inset 0 1px 0 var(--specular-top)",
       }}
     >
-      <DynamicBackground effect={appearance.dynamicBg} theme={resolvedTheme} />
+      <DynamicBackground
+        effect={appearance.dynamicBg}
+        theme={resolvedTheme}
+        paused={overlayHidden}
+      />
 
       {/* Main Content Column */}
       <div className="relative z-10 flex-1 min-w-0 min-h-0 flex flex-col">
@@ -1487,24 +1633,38 @@ export default function App() {
             MAIN STAGE (Settings Panel OR Dual-Pane Results + Preview)
            ================================================================= */}
         {settingsOpen ? (
-          <SettingsPanel
-            snapshot={settingsSnapshot}
-            appearance={appearance}
-            msg={msg}
-            onAppearanceChange={updateAppearance}
-            onChange={(next) => {
-              setSettingsSnapshot(next);
-              if (next.config.shortcut) {
-                setShortcutLabel(next.config.shortcut);
-              }
-              void refreshStats();
-            }}
-            onClose={() => {
-              setSettingsOpen(false);
-              window.setTimeout(() => inputRef.current?.focus(), 0);
-            }}
-            onToast={showToast}
-          />
+          <Suspense
+            fallback={
+              <main
+                className="flex-1 min-h-0 flex items-center justify-center text-[13px]"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  color: "var(--text-muted)",
+                }}
+              >
+                {msg.previewLoading}
+              </main>
+            }
+          >
+            <SettingsPanel
+              snapshot={settingsSnapshot}
+              appearance={appearance}
+              msg={msg}
+              onAppearanceChange={updateAppearance}
+              onChange={(next) => {
+                setSettingsSnapshot(next);
+                if (next.config.shortcut) {
+                  setShortcutLabel(next.config.shortcut);
+                }
+                void refreshStats();
+              }}
+              onClose={() => {
+                setSettingsOpen(false);
+                window.setTimeout(() => inputRef.current?.focus(), 0);
+              }}
+              onToast={showToast}
+            />
+          </Suspense>
         ) : (
           <main ref={mainRef} className="flex-1 min-h-0 flex">
             {/* Left Results Pane */}
@@ -1716,20 +1876,22 @@ export default function App() {
       </div>
 
       {helpOpen && (
-        <SyntaxHelpModal
-          msg={msg}
-          onTryExample={(example) => {
-            setHelpOpen(false);
-            setSettingsOpen(false);
-            setQuery(example);
-            setSelectedIndex(0);
-            window.setTimeout(() => inputRef.current?.focus(), 0);
-          }}
-          onClose={() => {
-            setHelpOpen(false);
-            window.setTimeout(() => inputRef.current?.focus(), 0);
-          }}
-        />
+        <Suspense fallback={null}>
+          <SyntaxHelpModal
+            msg={msg}
+            onTryExample={(example) => {
+              setHelpOpen(false);
+              setSettingsOpen(false);
+              setQuery(example);
+              setSelectedIndex(0);
+              window.setTimeout(() => inputRef.current?.focus(), 0);
+            }}
+            onClose={() => {
+              setHelpOpen(false);
+              window.setTimeout(() => inputRef.current?.focus(), 0);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

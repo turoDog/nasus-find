@@ -254,6 +254,25 @@ fn parse_jsonl_line(tool: SessionTool, val: &Value, parsed: &mut ParsedSession) 
     }
 }
 
+#[inline]
+fn line_may_be_relevant(tool: SessionTool, trimmed: &str, need_workspace: bool) -> bool {
+    match tool {
+        SessionTool::Antigravity => {
+            trimmed.contains("USER_INPUT") || trimmed.contains("PLANNER_RESPONSE")
+        }
+        SessionTool::Codex => {
+            trimmed.contains("response_item")
+                || trimmed.contains("event_msg")
+                || (need_workspace && trimmed.contains("session_meta"))
+        }
+        SessionTool::ClaudeCode => {
+            trimmed.contains("\"user\"")
+                || trimmed.contains("\"assistant\"")
+                || (need_workspace && trimmed.contains("\"cwd\""))
+        }
+    }
+}
+
 fn parse_session_file(path: &Path, tool: SessionTool, max_bytes: u64) -> Option<ParsedSession> {
     let file = File::open(path).ok()?;
     let file_len = file.metadata().ok().map(|m| m.len()).unwrap_or(0);
@@ -262,10 +281,20 @@ fn parse_session_file(path: &Path, tool: SessionTool, max_bytes: u64) -> Option<
         ..Default::default()
     };
 
-    let reader = BufReader::new(file.take(max_bytes));
-    for line in reader.lines().map_while(Result::ok) {
-        let trimmed = line.trim();
+    let mut reader = BufReader::with_capacity(16 * 1024, file.take(max_bytes));
+    let mut line_buf = String::with_capacity(4096);
+    loop {
+        line_buf.clear();
+        match reader.read_line(&mut line_buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        let trimmed = line_buf.trim();
         if trimmed.is_empty() || !trimmed.starts_with('{') {
+            continue;
+        }
+        if !line_may_be_relevant(tool, trimmed, parsed.workspace_dir.is_none()) {
             continue;
         }
         if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
@@ -327,7 +356,9 @@ pub fn collect_ai_session_candidates_in_home(
         [".gemini", "antigravity-cli", "brain"],
         [".gemini", "antigravity", "brain"],
     ] {
-        let brain_dir = rel.iter().fold(home.to_path_buf(), |acc, seg| acc.join(seg));
+        let brain_dir = rel
+            .iter()
+            .fold(home.to_path_buf(), |acc, seg| acc.join(seg));
         if let Ok(entries) = std::fs::read_dir(&brain_dir) {
             for ent in entries.flatten() {
                 if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
@@ -443,17 +474,28 @@ pub fn scan_ai_sessions_in_home(home: &Path, max_sessions: usize) -> Vec<Indexed
             continue;
         };
 
-        let mut excerpt = String::new();
+        let mut excerpt = String::with_capacity(MAX_EXCERPT_CHARS.min(512));
+        let mut excerpt_chars = 0usize;
         for msg in &parsed.messages {
-            if excerpt.chars().count() >= MAX_EXCERPT_CHARS {
+            if excerpt_chars >= MAX_EXCERPT_CHARS {
                 break;
             }
             if !excerpt.is_empty() {
                 excerpt.push('\n');
+                excerpt_chars += 1;
             }
-            excerpt.push_str(&truncate_chars(&msg.content, 300));
+            let remain = MAX_EXCERPT_CHARS.saturating_sub(excerpt_chars);
+            let limit = remain.min(300);
+            for (idx, ch) in msg.content.chars().enumerate() {
+                if idx >= limit {
+                    excerpt.push('…');
+                    excerpt_chars += 1;
+                    break;
+                }
+                excerpt.push(ch);
+                excerpt_chars += 1;
+            }
         }
-        let excerpt = truncate_chars(&excerpt, MAX_EXCERPT_CHARS);
 
         let title = parsed.title.unwrap_or_else(|| "AI 会话".to_string());
         entries.push(build_ai_session_entry(

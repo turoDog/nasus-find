@@ -20,6 +20,58 @@ const SKIP_DIR_NAMES: &[&str] = &[
     ".idea",
 ];
 
+#[inline]
+pub fn is_skipped_dir_name(name: &str) -> bool {
+    SKIP_DIR_NAMES
+        .iter()
+        .any(|skip| name.eq_ignore_ascii_case(skip))
+}
+
+/// Returns true if any component of `path` matches a noisy/build directory that workspace scanning skips.
+pub fn path_has_skipped_dir(path: &Path) -> bool {
+    path.components().any(|comp| {
+        if let std::path::Component::Normal(seg) = comp {
+            seg.to_str().map(is_skipped_dir_name).unwrap_or(false)
+        } else {
+            false
+        }
+    })
+}
+
+/// Prune duplicate and nested child roots (e.g. `D:\projects\a` when `D:\projects` is already present)
+/// so multi-root walks avoid redundant traversal and deduplication overhead.
+fn prune_overlapping_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut normalized: Vec<(String, PathBuf)> = Vec::with_capacity(roots.len());
+    for root in roots {
+        if !root.exists() {
+            continue;
+        }
+        let mut key = root.to_string_lossy().replace('/', "\\").to_lowercase();
+        while key.len() > 3 && key.ends_with('\\') {
+            key.pop();
+        }
+        normalized.push((key, root.clone()));
+    }
+    normalized.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+
+    let mut kept: Vec<(String, PathBuf)> = Vec::with_capacity(normalized.len());
+    for (key, path) in normalized {
+        let covered = kept.iter().any(|(parent_key, _)| {
+            if key == *parent_key {
+                return true;
+            }
+            if let Some(rest) = key.strip_prefix(parent_key.as_str()) {
+                return parent_key.ends_with('\\') || rest.starts_with('\\');
+            }
+            false
+        });
+        if !covered {
+            kept.push((key, path));
+        }
+    }
+    kept.into_iter().map(|(_, p)| p).collect()
+}
+
 pub fn default_scan_roots() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -116,7 +168,9 @@ pub fn scan_roots(roots: &[PathBuf], max_entries: usize) -> Vec<IndexedEntry> {
                 }
                 let name = entry.file_name().to_string_lossy();
                 if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    return !SKIP_DIR_NAMES.iter().any(|skip| name.eq_ignore_ascii_case(skip));
+                    return !SKIP_DIR_NAMES
+                        .iter()
+                        .any(|skip| name.eq_ignore_ascii_case(skip));
                 }
                 true
             })
@@ -148,15 +202,13 @@ pub fn scan_roots(roots: &[PathBuf], max_entries: usize) -> Vec<IndexedEntry> {
 /// Directly scan configured roots into a compact `FileIndex` with zero intermediate fat `IndexedEntry`
 /// allocations and O(1) parent-directory caching per folder.
 pub fn scan_roots_compact(roots: &[PathBuf], max_entries: usize) -> FileIndex {
+    let effective_roots = prune_overlapping_roots(roots);
     let mut index = FileIndex::with_capacity(max_entries.min(32_768), max_entries.min(32_768) * 20);
     let mut parent_cache: HashMap<PathBuf, u32> = HashMap::with_capacity(1024);
+    let need_dedup = effective_roots.len() > 1;
     let mut seen_paths: HashSet<String> = HashSet::new();
 
-    for root in roots {
-        if !root.exists() {
-            continue;
-        }
-
+    for root in &effective_roots {
         let walker = WalkBuilder::new(root)
             .hidden(false)
             .git_ignore(true)
@@ -169,7 +221,7 @@ pub fn scan_roots_compact(roots: &[PathBuf], max_entries: usize) -> FileIndex {
                 }
                 let name = entry.file_name().to_string_lossy();
                 if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    return !SKIP_DIR_NAMES.iter().any(|skip| name.eq_ignore_ascii_case(skip));
+                    return !is_skipped_dir_name(&name);
                 }
                 true
             })
@@ -185,9 +237,11 @@ pub fn scan_roots_compact(roots: &[PathBuf], max_entries: usize) -> FileIndex {
             }
 
             let path = dent.path();
-            let path_key = path.to_string_lossy().to_lowercase();
-            if !seen_paths.insert(path_key) {
-                continue;
+            if need_dedup {
+                let path_key = path.to_string_lossy().to_lowercase();
+                if !seen_paths.insert(path_key) {
+                    continue;
+                }
             }
 
             let Ok(meta) = dent.metadata() else {

@@ -17,7 +17,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
     FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, MFT_ENUM_DATA_V0,
     READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_BASIC_INFO_CHANGE, USN_REASON_CLOSE,
@@ -25,6 +24,7 @@ use windows_sys::Win32::System::Ioctl::{
     USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME,
     USN_REASON_RENAME_OLD_NAME, USN_RECORD_COMMON_HEADER, USN_RECORD_V2, USN_RECORD_V3,
 };
+use windows_sys::Win32::System::IO::DeviceIoControl;
 
 const DRIVE_FIXED: u32 = 3;
 const WINDOWS_TO_UNIX_EPOCH_SECS: u64 = 11_644_473_600;
@@ -128,7 +128,10 @@ pub fn enumerate_fixed_ntfs_volumes() -> Vec<DiscoveredVolume> {
                 )
             };
             if ok != 0 {
-                let fs_len = fs_name.iter().position(|&c| c == 0).unwrap_or(fs_name.len());
+                let fs_len = fs_name
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(fs_name.len());
                 let fs_str = String::from_utf16_lossy(&fs_name[..fs_len]);
                 if fs_str.eq_ignore_ascii_case("NTFS") {
                     if let Some(&first_ch) = drive_slice.first() {
@@ -199,8 +202,10 @@ fn open_volume_read_only(drive_letter: char) -> Result<OwnedHandle, String> {
     Ok(handle)
 }
 
-pub fn query_usn_journal(drive_letter: char) -> Result<(u64, i64), String> {
-    let handle = open_volume_read_only(drive_letter)?;
+fn query_usn_journal_handle(
+    handle: &OwnedHandle,
+    drive_letter: char,
+) -> Result<(u64, i64), String> {
     let mut data: USN_JOURNAL_DATA_V0 = unsafe { zeroed() };
     let mut bytes_returned = 0u32;
     let ok = unsafe {
@@ -224,16 +229,38 @@ pub fn query_usn_journal(drive_letter: char) -> Result<(u64, i64), String> {
     Ok((data.UsnJournalID, data.NextUsn))
 }
 
+pub fn query_usn_journal(drive_letter: char) -> Result<(u64, i64), String> {
+    let handle = open_volume_read_only(drive_letter)?;
+    query_usn_journal_handle(&handle, drive_letter)
+}
+
 #[derive(Debug, Clone)]
 pub struct ParsedUsnEntry {
     pub record: NtfsRecord,
     pub reason: u32,
 }
 
+#[inline]
+fn decode_utf16_le_with_scratch(utf16_slice: &[u8], scratch: &mut Vec<u16>) -> String {
+    scratch.clear();
+    scratch.extend(
+        utf16_slice
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c)),
+    );
+    String::from_utf16_lossy(scratch)
+}
+
 /// Safely parse packed `USN_RECORD_V2` / `USN_RECORD_V3` entries from raw IOCTL output bytes
-/// (skipping the leading 8-byte `next_cursor`).
-pub fn parse_usn_records_slice(data: &[u8], volume_id: u8) -> Vec<ParsedUsnEntry> {
-    let mut out = Vec::new();
+/// (skipping the leading 8-byte `next_cursor`) into `out`, reusing `utf16_scratch` across records.
+pub fn parse_usn_records_into(
+    data: &[u8],
+    volume_id: u8,
+    utf16_scratch: &mut Vec<u16>,
+    out: &mut Vec<ParsedUsnEntry>,
+) {
     let mut offset = 0usize;
 
     while offset + size_of::<USN_RECORD_COMMON_HEADER>() <= data.len() {
@@ -257,13 +284,7 @@ pub fn parse_usn_records_slice(data: &[u8], volume_id: u8) -> Vec<ParsedUsnEntry
                 let name_bytes = rec.FileNameLength as usize;
                 if name_off + name_bytes <= rec_len && name_bytes % 2 == 0 {
                     let utf16_slice = &data[offset + name_off..offset + name_off + name_bytes];
-                    let units: Vec<u16> = utf16_slice
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|&c| u16::from_le_bytes(c))
-                        .collect();
-                    let name = String::from_utf16_lossy(&units);
+                    let name = decode_utf16_le_with_scratch(utf16_slice, utf16_scratch);
                     Some(ParsedUsnEntry {
                         record: NtfsRecord {
                             volume_id,
@@ -284,7 +305,9 @@ pub fn parse_usn_records_slice(data: &[u8], volume_id: u8) -> Vec<ParsedUsnEntry
                 let rec = unsafe {
                     std::ptr::read_unaligned(data.as_ptr().add(offset).cast::<USN_RECORD_V3>())
                 };
-                let frn = u64::from_le_bytes(rec.FileReferenceNumber.Identifier[0..8].try_into().unwrap());
+                let frn = u64::from_le_bytes(
+                    rec.FileReferenceNumber.Identifier[0..8].try_into().unwrap(),
+                );
                 let parent_frn = u64::from_le_bytes(
                     rec.ParentFileReferenceNumber.Identifier[0..8]
                         .try_into()
@@ -294,13 +317,7 @@ pub fn parse_usn_records_slice(data: &[u8], volume_id: u8) -> Vec<ParsedUsnEntry
                 let name_bytes = rec.FileNameLength as usize;
                 if name_off + name_bytes <= rec_len && name_bytes % 2 == 0 {
                     let utf16_slice = &data[offset + name_off..offset + name_off + name_bytes];
-                    let units: Vec<u16> = utf16_slice
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|&c| u16::from_le_bytes(c))
-                        .collect();
-                    let name = String::from_utf16_lossy(&units);
+                    let name = decode_utf16_le_with_scratch(utf16_slice, utf16_scratch);
                     Some(ParsedUsnEntry {
                         record: NtfsRecord {
                             volume_id,
@@ -326,7 +343,13 @@ pub fn parse_usn_records_slice(data: &[u8], volume_id: u8) -> Vec<ParsedUsnEntry
 
         offset += rec_len;
     }
+}
 
+#[cfg(test)]
+pub fn parse_usn_records_slice(data: &[u8], volume_id: u8) -> Vec<ParsedUsnEntry> {
+    let mut scratch = Vec::with_capacity(260);
+    let mut out = Vec::new();
+    parse_usn_records_into(data, volume_id, &mut scratch, &mut out);
     out
 }
 
@@ -337,7 +360,8 @@ where
 {
     let handle = open_volume_read_only(vol.drive_letter)?;
 
-    let (journal_id, next_usn) = query_usn_journal(vol.drive_letter).unwrap_or((0, i64::MAX));
+    let (journal_id, next_usn) =
+        query_usn_journal_handle(&handle, vol.drive_letter).unwrap_or((0, i64::MAX));
     let high_usn = if next_usn > 0 { next_usn } else { i64::MAX };
 
     let mut med = MFT_ENUM_DATA_V0 {
@@ -347,6 +371,8 @@ where
     };
 
     let mut out_buf = vec![0u8; IOCTL_BUF_SIZE];
+    let mut utf16_scratch = Vec::with_capacity(260);
+    let mut parsed_buf = Vec::with_capacity(1024);
     let mut batch: Vec<NtfsRecord> = Vec::with_capacity(SNAPSHOT_BATCH_SIZE);
     let mut total_count = 0u64;
 
@@ -382,12 +408,19 @@ where
         }
 
         let next_start_frn = u64::from_le_bytes(out_buf[0..8].try_into().unwrap());
-        let parsed = parse_usn_records_slice(&out_buf[8..n], vol.volume_id);
-        for item in parsed {
+        parsed_buf.clear();
+        parse_usn_records_into(
+            &out_buf[8..n],
+            vol.volume_id,
+            &mut utf16_scratch,
+            &mut parsed_buf,
+        );
+        for item in parsed_buf.drain(..) {
             batch.push(item.record);
             total_count += 1;
             if batch.len() >= SNAPSHOT_BATCH_SIZE {
-                let to_send = std::mem::replace(&mut batch, Vec::with_capacity(SNAPSHOT_BATCH_SIZE));
+                let to_send =
+                    std::mem::replace(&mut batch, Vec::with_capacity(SNAPSHOT_BATCH_SIZE));
                 on_batch(to_send)?;
             }
         }
@@ -413,98 +446,130 @@ where
 }
 
 pub enum UsnPollOutcome {
-    Deltas {
-        next_usn: i64,
-        deltas: Vec<UsnDeltaRecord>,
-    },
+    Deltas(Vec<UsnDeltaRecord>),
     JournalReset(String),
 }
 
-/// Non-blocking poll of `FSCTL_READ_USN_JOURNAL` starting at `start_usn`.
-pub fn poll_usn_journal_once(
-    drive_letter: char,
+/// Persistent per-volume USN Journal poller that keeps the read-only volume HANDLE and
+/// IOCTL / UTF-16 scratch buffers alive across 200ms poll ticks.
+pub struct UsnVolumePoller {
     volume_id: u8,
+    drive_letter: char,
     journal_id: u64,
-    start_usn: i64,
-) -> Result<UsnPollOutcome, String> {
-    if journal_id == 0 {
-        return Ok(UsnPollOutcome::Deltas {
+    next_usn: i64,
+    handle: Option<OwnedHandle>,
+    out_buf: Vec<u8>,
+    utf16_scratch: Vec<u16>,
+    raw_events: Vec<ParsedUsnEntry>,
+}
+
+impl UsnVolumePoller {
+    pub fn new(volume_id: u8, drive_letter: char, journal_id: u64, start_usn: i64) -> Self {
+        Self {
+            volume_id,
+            drive_letter,
+            journal_id,
             next_usn: start_usn,
-            deltas: Vec::new(),
-        });
+            handle: None,
+            out_buf: vec![0u8; IOCTL_BUF_SIZE],
+            utf16_scratch: Vec::with_capacity(260),
+            raw_events: Vec::with_capacity(128),
+        }
     }
 
-    let handle = open_volume_read_only(drive_letter)?;
-    let mut read_data = READ_USN_JOURNAL_DATA_V0 {
-        StartUsn: start_usn,
-        ReasonMask: WATCH_REASON_MASK,
-        ReturnOnlyOnClose: 0,
-        Timeout: 0,
-        BytesToWaitFor: 0,
-        UsnJournalID: journal_id,
-    };
+    pub fn volume_id(&self) -> u8 {
+        self.volume_id
+    }
 
-    let mut out_buf = vec![0u8; IOCTL_BUF_SIZE];
-    let mut raw_events = Vec::new();
-    let mut current_usn = start_usn;
+    /// Non-blocking poll of `FSCTL_READ_USN_JOURNAL` starting at the internal cursor.
+    pub fn poll_once(&mut self) -> Result<UsnPollOutcome, String> {
+        if self.journal_id == 0 {
+            return Ok(UsnPollOutcome::Deltas(Vec::new()));
+        }
 
-    // Drain up to 8 chunks per tick to bound latency while staying caught up.
-    for _ in 0..8 {
-        read_data.StartUsn = current_usn;
-        let mut bytes_returned = 0u32;
-        let ok = unsafe {
-            DeviceIoControl(
-                handle.0,
-                FSCTL_READ_USN_JOURNAL,
-                (&read_data as *const READ_USN_JOURNAL_DATA_V0).cast(),
-                size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
-                out_buf.as_mut_ptr().cast(),
-                out_buf.len() as u32,
-                &mut bytes_returned,
-                null_mut(),
-            )
+        if self.handle.is_none() {
+            self.handle = Some(open_volume_read_only(self.drive_letter)?);
+        }
+        let raw_handle = self.handle.as_ref().expect("volume handle initialized").0;
+
+        let mut read_data = READ_USN_JOURNAL_DATA_V0 {
+            StartUsn: self.next_usn,
+            ReasonMask: WATCH_REASON_MASK,
+            ReturnOnlyOnClose: 0,
+            Timeout: 0,
+            BytesToWaitFor: 0,
+            UsnJournalID: self.journal_id,
         };
 
-        if ok == 0 {
-            let code = unsafe { GetLastError() };
-            if code == ERROR_JOURNAL_ENTRY_DELETED
-                || code == ERROR_JOURNAL_DELETE_IN_PROGRESS
-                || code == ERROR_JOURNAL_NOT_ACTIVE
-            {
-                return Ok(UsnPollOutcome::JournalReset(format!(
-                    "卷 {drive_letter}: USN Journal 已重置或溢出 (Win32 error {code})"
-                )));
+        self.raw_events.clear();
+        let mut current_usn = self.next_usn;
+
+        // Drain up to 8 chunks per tick to bound latency while staying caught up.
+        for _ in 0..8 {
+            read_data.StartUsn = current_usn;
+            let mut bytes_returned = 0u32;
+            let ok = unsafe {
+                DeviceIoControl(
+                    raw_handle,
+                    FSCTL_READ_USN_JOURNAL,
+                    (&read_data as *const READ_USN_JOURNAL_DATA_V0).cast(),
+                    size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
+                    self.out_buf.as_mut_ptr().cast(),
+                    self.out_buf.len() as u32,
+                    &mut bytes_returned,
+                    null_mut(),
+                )
+            };
+
+            if ok == 0 {
+                let code = unsafe { GetLastError() };
+                if code == ERROR_JOURNAL_ENTRY_DELETED
+                    || code == ERROR_JOURNAL_DELETE_IN_PROGRESS
+                    || code == ERROR_JOURNAL_NOT_ACTIVE
+                {
+                    self.handle = None;
+                    return Ok(UsnPollOutcome::JournalReset(format!(
+                        "卷 {}: USN Journal 已重置或溢出 (Win32 error {code})",
+                        self.drive_letter
+                    )));
+                }
+                if code == ERROR_HANDLE_EOF {
+                    break;
+                }
+                // Drop cached handle so next tick re-opens cleanly after a transient volume error.
+                self.handle = None;
+                return Err(format!(
+                    "卷 {}: FSCTL_READ_USN_JOURNAL 失败 (Win32 error {code})",
+                    self.drive_letter
+                ));
             }
-            if code == ERROR_HANDLE_EOF {
+
+            let n = bytes_returned as usize;
+            if n <= 8 {
                 break;
             }
-            return Err(format!(
-                "卷 {drive_letter}: FSCTL_READ_USN_JOURNAL 失败 (Win32 error {code})"
-            ));
-        }
 
-        let n = bytes_returned as usize;
-        if n <= 8 {
-            break;
-        }
+            let next_usn = i64::from_le_bytes(self.out_buf[0..8].try_into().unwrap());
+            let prev_len = self.raw_events.len();
+            parse_usn_records_into(
+                &self.out_buf[8..n],
+                self.volume_id,
+                &mut self.utf16_scratch,
+                &mut self.raw_events,
+            );
+            let got_any = self.raw_events.len() > prev_len;
 
-        let next_usn = i64::from_le_bytes(out_buf[0..8].try_into().unwrap());
-        let entries = parse_usn_records_slice(&out_buf[8..n], volume_id);
-        let got_any = !entries.is_empty();
-        raw_events.extend(entries);
-
-        if next_usn == current_usn || !got_any {
+            if next_usn == current_usn || !got_any {
+                current_usn = next_usn;
+                break;
+            }
             current_usn = next_usn;
-            break;
         }
-        current_usn = next_usn;
-    }
 
-    let deltas = coalesce_usn_events(&raw_events);
-    Ok(UsnPollOutcome::Deltas {
-        next_usn: current_usn,
-        deltas,
-    })
+        self.next_usn = current_usn;
+        let deltas = coalesce_usn_events(&self.raw_events);
+        Ok(UsnPollOutcome::Deltas(deltas))
+    }
 }
 
 /// Coalesce a burst of raw USN events within a debounce window into minimal net deltas per FRN.
@@ -568,7 +633,7 @@ mod tests {
         buf[8..16].copy_from_slice(&frn.to_le_bytes());
         buf[16..24].copy_from_slice(&parent_frn.to_le_bytes());
         buf[24..32].copy_from_slice(&100i64.to_le_bytes()); // Usn
-        // FILETIME for 2026-12-30 12:00:00 UTC (1798632000)
+                                                            // FILETIME for 2026-12-30 12:00:00 UTC (1798632000)
         let ft = (1_798_632_000u64 + WINDOWS_TO_UNIX_EPOCH_SECS) * 10_000_000;
         buf[32..40].copy_from_slice(&(ft as i64).to_le_bytes());
         buf[40..44].copy_from_slice(&reason.to_le_bytes());

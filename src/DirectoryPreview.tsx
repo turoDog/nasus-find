@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ChevronRight, FileCode2, Folder } from "lucide-react";
 import type { Messages } from "./i18n";
 import type { DirPreviewEntry } from "./types";
@@ -9,7 +10,7 @@ function formatShortSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function DirectoryPreview({
+export const DirectoryPreview = memo(function DirectoryPreview({
   entries,
   truncated,
   msg,
@@ -104,4 +105,4 @@ export function DirectoryPreview({
       </div>
     </div>
   );
-}
+});

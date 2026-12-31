@@ -118,15 +118,27 @@ export function extractHighlightTerms(rawQuery: string): string[] {
     .map((t) => t.toLowerCase());
 }
 
-export function renderQueryHighlight(text: string, terms: string[]): ReactNode {
-  if (!text || terms.length === 0) return text;
+export function compileHighlightRegex(terms: string[]): RegExp | null {
+  if (terms.length === 0) return null;
   const escaped = Array.from(new Set(terms))
     .filter((t) => t.length >= 1)
     .sort((a, b) => b.length - a.length)
     .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  if (escaped.length === 0) return text;
+  if (escaped.length === 0) return null;
+  return new RegExp(`(${escaped.join("|")})`, "gi");
+}
 
-  const re = new RegExp(`(${escaped.join("|")})`, "gi");
+export function renderQueryHighlight(
+  text: string,
+  termsOrRegex: string[] | RegExp | null
+): ReactNode {
+  if (!text || !termsOrRegex) return text;
+  const re = Array.isArray(termsOrRegex)
+    ? compileHighlightRegex(termsOrRegex)
+    : termsOrRegex;
+  if (!re) return text;
+
+  re.lastIndex = 0;
   const parts: ReactNode[] = [];
   let lastIndex = 0;
   let key = 0;
@@ -163,8 +175,13 @@ export function renderQueryHighlight(text: string, terms: string[]): ReactNode {
   return parts;
 }
 
-export function renderMatchedText(text: string, rawQuery: string): ReactNode {
-  const cleaned = extractHighlightTerms(rawQuery);
+export function renderMatchedText(
+  text: string,
+  rawQueryOrTerms: string | string[]
+): ReactNode {
+  const cleaned = Array.isArray(rawQueryOrTerms)
+    ? rawQueryOrTerms
+    : extractHighlightTerms(rawQueryOrTerms);
   if (cleaned.length === 0) return text;
 
   const lower = text.toLowerCase();
