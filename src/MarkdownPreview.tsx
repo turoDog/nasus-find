@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
+import type { Messages } from "./i18n";
 import { renderHighlightedLine } from "./syntax";
 
 type MdBlock =
@@ -192,17 +193,19 @@ function renderInline(text: string): ReactNode[] {
 export function MarkdownPreview({
   content,
   truncated,
+  msg,
   onCopyText,
 }: {
   content: string;
   truncated: boolean;
+  msg: Messages;
   onCopyText: (text: string, label: string) => void;
 }) {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const blocks = parseMarkdownBlocks(content);
 
   const handleCopyCode = (idx: number, code: string) => {
-    onCopyText(code, "已复制代码块");
+    onCopyText(code, msg.toastCopiedCode);
     setCopiedIdx(idx);
     window.setTimeout(() => {
       setCopiedIdx((prev) => (prev === idx ? null : prev));
@@ -319,7 +322,7 @@ export function MarkdownPreview({
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                    {copiedIdx === idx ? "已复制" : "复制代码"}
+                    {copiedIdx === idx ? msg.actionCopied : msg.actionCopyCode}
                   </button>
                 </div>
                 <div className="overflow-x-auto px-3 py-2 font-code text-[13px] leading-6">
@@ -357,7 +360,7 @@ export function MarkdownPreview({
             borderTop: "1px solid var(--border-hairline)",
           }}
         >
-          文档较大，预览已截断至前 64 KB
+          {msg.previewMdTruncated}
         </p>
       )}
     </div>

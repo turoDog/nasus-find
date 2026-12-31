@@ -14,21 +14,21 @@
 
 An open-source, ultra-fast local search workbench for Windows developers and AI power users (built with Rust + Tauri v2). Designed as a unified local entry point that is faster than Windows Search and deeply tailored to coding and AI workflows.
 
-> Current status: MVP 2 is complete -- building on MVP 1.5's 32-byte compact in-memory index, standalone read-only NTFS MFT / USN service, rich media preview, and polished desktop UX, it adds full-text search for long AI conversations and knowledge directories powered by `tantivy 0.27` + zero-dictionary CJK Bigram tokenization, an ephemeral 15 MB write buffer, and `fts:` structured highlight snippets.
+> Current status: MVP 2 & Command Deck UI refresh complete -- building on the 32-byte compact in-memory index, standalone read-only NTFS MFT / USN service, and `tantivy 0.27` + zero-dictionary CJK Bigram full-text search, it adds a fused single-row command bar, 8 full-surface light & dark themes, 4 ambient backgrounds, a theme-reactive Radar Pulse vector mark / tray icon, and zh-CN / English UI localization.
 
 ## Preview
 
-**Light Theme -- Full-Text Search & Instant AI Conversation Preview**
+**Warm Cream Parchment (Light) -- Full-Text Search & Instant AI Conversation Preview**
 
-![Light Theme -- Full-Text Search & AI Conversation Preview](../images/showcase-light.png)
+![Warm Cream Parchment Light -- Full-Text Search & AI Conversation Preview](../images/showcase-light.png)
 
-**Dark Theme -- Knowledge Base Full-Text Highlight & Rendered Markdown Preview**
+**Twilight Cobalt (Dark + Fireflies) -- Knowledge Base Full-Text Highlight & Rendered Markdown Preview**
 
-![Dark Theme -- Knowledge Base Highlight & Markdown Preview](../images/showcase-dark.png)
+![Twilight Cobalt Dark -- Knowledge Base Highlight & Markdown Preview](../images/showcase-dark.png)
 
-**Settings -- Local Read-Only AI Indexing, Full-Text Knowledge Roots & Frecency**
+**Nordic Pine Forest (Settings) -- 8 Color Themes, 4 Ambient Backgrounds, Language & Indexing**
 
-![Settings -- Local AI Sessions & Knowledge Base Directories](../images/showcase-settings.png)
+![Nordic Pine Forest Settings -- Appearance, Ambient Backgrounds & Index Mode](../images/showcase-settings.png)
 
 ## Key Features
 
@@ -37,6 +37,7 @@ An open-source, ultra-fast local search workbench for Windows developers and AI 
 - **Chinese Pinyin & CamelCase Friendly**: Native support for full Pinyin / Pinyin initials, CamelCase abbreviations, rich Windows composite search syntax, automatic `.gitignore` and noisy-directory downranking, and persistent Frecency ranking.
 - **Read-Only Local AI Sessions & Full-Text Search (MVP 2)**: Strictly read-only parsers for local Antigravity / Gemini, Codex, and Claude Code transcripts. Built-in `tantivy 0.27` + zero-dictionary CJK Bigram/Unigram engine lets you search entire long AI transcripts and configured knowledge directories (Markdown / notes / code) via `fts:`, `fts:ai:`, `fts:doc:`, or the top "正文 / Full-Text" tab, returning highlighted snippets and auto-centering preview on matching turns. Uses an ephemeral 15 MB `IndexWriter` with fingerprint incremental sync and never full-text scans the entire disk.
 - **Rich Instant Preview & Efficient UX**: Syntax-highlighted code, rendered/source Markdown toggle, inline image preview up to 4 MB (including sandboxed SVG), sorted directory drill-down (single-click drill / double-click open), removable filter chips, search history navigation, and draggable remembered split pane.
+- **8 Full-Surface Themes, Ambient Backgrounds & Bilingual UI**: System / Light / Dark modes paired with 8 full-surface color themes (Glacier Cobalt, Arctic Sky, Celadon Teal, Warm Coral, Periwinkle, Warm Sand, Meadow Mint, Warm Cream), theme-reactive Radar Pulse vector branding, instant Simplified Chinese / English switching, and 4 optional ambient effects -- Rainstorm (with windowpane rivulets), First Snow (with living snowdrifts), Meteor Shower, and Fireflies (with sidebar divider glow ring bursts; Off by default at 0 KB overhead, auto-pauses when hidden).
 - **Complete Windows Desktop Experience**: Single-instance mutex with wake-on-relaunch, configurable hide-on-blur (with native dialog guard), real IDE detection (Cursor / VS Code / IntelliJ IDEA, zero console flash), customizable global hotkey, and zero-UAC launch at startup.
 
 ## Installation & Build from Source

@@ -14,21 +14,21 @@
 
 Un espace de recherche locale open-source ultra-rapide pour les développeurs Windows et les utilisateurs avancés d'IA (conçu avec Rust + Tauri v2). Pensé comme un point d'entrée local unifié, plus rapide que la recherche Windows et véritablement adapté aux workflows de développement et d'IA.
 
-> État actuel : MVP 2 terminé -- en s'appuyant sur l'index compact en mémoire de 32 octets du MVP 1.5, le service NTFS MFT / USN indépendant en lecture seule, l'aperçu multimédia et l'expérience desktop soignée, cette version ajoute la recherche plein texte dans les longues conversations IA et les dossiers de connaissances via `tantivy 0.27` + tokenisation CJK Bigram sans dictionnaire, un tampon d'écriture éphémère de 15 Mo et des extraits surlignés structurés `fts:`.
+> État actuel : MVP 2 et refonte de l'interface Command Deck terminés -- sur la base de l'index compact de 32 octets, du service NTFS MFT / USN indépendant en lecture seule et de la recherche plein texte `tantivy 0.27` + CJK Bigram sans dictionnaire, cette version ajoute une barre de commande fusionnée, 8 thèmes de surface complète clair/sombre, 4 arrière-plans dynamiques, un logo vectoriel / icône de barre d'état réactif au thème et une interface bilingue (zh-CN / English).
 
 ## Aperçu
 
-**Thème clair -- Recherche plein texte et aperçu instantané des conversations IA**
+**Parchemin crème chaud (Clair) -- Recherche plein texte et aperçu des conversations IA**
 
-![Thème clair -- Recherche plein texte et aperçu des conversations IA](../images/showcase-light.png)
+![Parchemin crème clair -- Recherche plein texte et conversations IA](../images/showcase-light.png)
 
-**Thème sombre -- Surlignage de la base de connaissances et rendu Markdown**
+**Cobalt crépusculaire (Sombre + Lucioles) -- Surlignage de la base de connaissances et rendu Markdown**
 
-![Thème sombre -- Surlignage de la base de connaissances et rendu Markdown](../images/showcase-dark.png)
+![Cobalt crépusculaire sombre -- Base de connaissances et rendu Markdown](../images/showcase-dark.png)
 
-**Paramètres -- Indexation IA locale en lecture seule, dossiers de connaissances et Frecency**
+**Forêt de pins nordique (Paramètres) -- 8 thèmes de couleurs, 4 fonds dynamiques, langue et indexation**
 
-![Paramètres -- Sessions IA locales et dossiers de connaissances](../images/showcase-settings.png)
+![Forêt de pins paramètres -- Apparence, arrière-plans dynamiques et indexation](../images/showcase-settings.png)
 
 ## Fonctionnalités clés
 
@@ -37,6 +37,7 @@ Un espace de recherche locale open-source ultra-rapide pour les développeurs Wi
 - **Adapté au Pinyin et au CamelCase** : Prise en charge native du Pinyin complet / initiales, des abréviations CamelCase, de la syntaxe composite Windows, de la pénalisation automatique de `.gitignore` et des dossiers bruyants, ainsi que du classement persistant Frecency.
 - **Sessions IA locales en lecture seule et recherche plein texte (MVP 2)** : Analyseurs strictement en lecture seule pour les historiques locaux Antigravity / Gemini, Codex et Claude Code. Le moteur intégré `tantivy 0.27` + CJK Bigram/Unigram sans dictionnaire permet d'interroger l'intégralité des longues conversations IA et vos dossiers de connaissances configurés (Markdown / notes / code) via `fts:`, `fts:ai:`, `fts:doc:` ou l'onglet plein texte supérieur, avec extraits surlignés et centrage automatique sur le tour correspondant. L'`IndexWriter` de 15 Mo est libéré aussitôt après validation avec synchronisation incrémentale par empreinte, sans jamais indexer le contenu de tout le disque.
 - **Aperçu instantané riche et interaction fluide** : Coloration syntaxique du code, bascule Markdown rendu / source, aperçu direct d'images jusqu'à 4 Mo (y compris SVG en bac à sable), exploration triée des dossiers (clic simple pour naviguer / double-clic pour ouvrir), puces de filtres amovibles, historique de recherche et panneau scindé redimensionnable mémorisé.
+- **8 thèmes complets, arrière-plans dynamiques et UI bilingue** : Modes Système / Clair / Sombre associés à 8 palettes de surface complète, logo vectoriel Radar Pulse réactif au thème actif, bascule instantanée chinois simplifié / anglais et 4 effets d'ambiance optionnels (Orage avec ruissellement sur vitre, Première neige avec congères, Pluie de météores et Lucioles avec anneau lumineux sur la bordure ; désactivé par défaut à 0 Ko et mis en pause automatiquement lorsque masqué).
 - **Expérience de bureau Windows complète** : Protection instance unique avec réveil au relancement, masquage automatique à la perte du focus (avec garde-fou pour les boîtes de dialogue natives), détection réelle des IDE (Cursor / VS Code / IntelliJ IDEA, sans flash de console), raccourci global personnalisable et démarrage automatique sans UAC.
 
 ## Installation et compilation depuis les sources

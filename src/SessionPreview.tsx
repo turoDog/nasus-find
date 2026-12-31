@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Check, Copy } from "lucide-react";
+import type { Messages } from "./i18n";
 import {
   extractHighlightTerms,
   renderHighlightedLine,
@@ -78,12 +79,14 @@ export function SessionPreview({
   toolSource,
   truncated,
   highlightQuery,
+  msg,
   onCopyText,
 }: {
   messages: AiMessage[];
   toolSource: string | null;
   truncated: boolean;
   highlightQuery?: string;
+  msg: Messages;
   onCopyText: (text: string, label: string) => void;
 }) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -102,11 +105,11 @@ export function SessionPreview({
 
   return (
     <div className="space-y-4">
-      {messages.map((msg, idx) => {
-        const isUser = msg.role === "user";
-        const blocks = splitMarkdownBlocks(msg.content);
+      {messages.map((item, idx) => {
+        const isUser = item.role === "user";
+        const blocks = splitMarkdownBlocks(item.content);
         const msgKey = `msg-${idx}`;
-        const tsText = formatShortTimestamp(msg.timestamp);
+        const tsText = formatShortTimestamp(item.timestamp);
 
         return (
           <article
@@ -127,7 +130,7 @@ export function SessionPreview({
                     color: isUser ? "var(--accent)" : "var(--text-primary)",
                   }}
                 >
-                  {isUser ? "你" : toolSource ?? "AI 助手"}
+                  {isUser ? msg.roleUser : toolSource ?? msg.roleAssistantFallback}
                 </span>
                 {tsText && (
                   <span style={{ color: "var(--text-muted)" }}>{tsText}</span>
@@ -135,7 +138,7 @@ export function SessionPreview({
               </div>
               <button
                 type="button"
-                onClick={() => handleCopy(msgKey, msg.content, "已复制该条对话")}
+                onClick={() => handleCopy(msgKey, item.content, msg.toastCopiedMsg)}
                 className="ui-transition inline-flex items-center gap-1 hover:opacity-80"
                 style={{
                   color:
@@ -149,7 +152,7 @@ export function SessionPreview({
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
-                {copiedKey === msgKey ? "已复制" : "复制"}
+                {copiedKey === msgKey ? msg.actionCopied : msg.actionCopy}
               </button>
             </div>
 
@@ -191,7 +194,7 @@ export function SessionPreview({
                       <button
                         type="button"
                         onClick={() =>
-                          handleCopy(codeKey, blk.value, "已复制代码块")
+                          handleCopy(codeKey, blk.value, msg.toastCopiedCode)
                         }
                         className="ui-transition inline-flex items-center gap-1 hover:opacity-80"
                         style={{
@@ -206,7 +209,7 @@ export function SessionPreview({
                         ) : (
                           <Copy className="h-3.5 w-3.5" />
                         )}
-                        {copiedKey === codeKey ? "已复制" : "复制代码"}
+                        {copiedKey === codeKey ? msg.actionCopied : msg.actionCopyCode}
                       </button>
                     </div>
                     <div className="overflow-x-auto px-3 py-2 font-code text-[13px] leading-6">
@@ -236,7 +239,7 @@ export function SessionPreview({
             borderTop: "1px solid var(--border-hairline)",
           }}
         >
-          会话较长，当前展示最近 60 条对话记录
+          {msg.previewSessionTruncated}
         </p>
       )}
     </div>

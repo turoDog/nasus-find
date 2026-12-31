@@ -144,8 +144,8 @@ export function renderQueryHighlight(text: string, terms: string[]): ReactNode {
         key={key++}
         className="rounded px-0.5 font-medium"
         style={{
-          backgroundColor: "var(--accent-soft)",
-          color: "var(--accent)",
+          backgroundColor: "var(--mark-bg)",
+          color: "var(--mark-fg)",
         }}
       >
         {tok}

@@ -14,21 +14,21 @@
 
 Un entorno de búsqueda local ultrarrápido y de código abierto para desarrolladores de Windows y usuarios avanzados de IA (construido con Rust + Tauri v2). Diseñado como un punto de entrada local unificado, más rápido que la búsqueda del sistema y profundamente adaptado a flujos de programación e IA.
 
-> Estado actual: MVP 2 completado -- sobre el índice compacto en memoria de 32 B de MVP 1.5, el servicio NTFS MFT / USN independiente de solo lectura, la vista previa multimedia y la pulida experiencia de escritorio, añade búsqueda de texto completo para conversaciones largas de IA y carpetas de conocimiento con `tantivy 0.27` + tokenización CJK Bigram sin diccionario, búfer efímero de escritura de 15 MB y fragmentos resaltados `fts:`.
+> Estado actual: MVP 2 y renovación de interfaz Command Deck completados -- sobre el índice compacto de 32 B, el servicio NTFS MFT / USN independiente de solo lectura y la búsqueda de texto completo con `tantivy 0.27` + CJK Bigram sin diccionario, incorpora barra de comandos fusionada, 8 temas completos en modo claro y oscuro, 4 fondos ambientales animados, logotipo vectorial/icono de bandeja adaptable al tema e interfaz bilingüe (zh-CN / English).
 
 ## Capturas de pantalla
 
-**Tema claro -- Búsqueda de texto completo y vista previa instantánea de conversaciones de IA**
+**Pergamino crema cálido (Claro) -- Búsqueda de texto completo y vista previa de conversaciones de IA**
 
-![Tema claro -- Búsqueda de texto completo y conversaciones de IA](../images/showcase-light.png)
+![Pergamino crema claro -- Búsqueda de texto completo y conversaciones de IA](../images/showcase-light.png)
 
-**Tema oscuro -- Resaltado de base de conocimiento y vista previa Markdown renderizada**
+**Cobalto crepuscular (Oscuro + Luciérnagas) -- Base de conocimiento y vista previa Markdown**
 
-![Tema oscuro -- Base de conocimiento y vista previa Markdown](../images/showcase-dark.png)
+![Cobalto crepuscular oscuro -- Base de conocimiento y vista previa Markdown](../images/showcase-dark.png)
 
-**Configuración -- Indexación de IA de solo lectura, directorios de conocimiento y Frecency**
+**Pino nórdico (Configuración) -- 8 temas de color, 4 fondos dinámicos, idioma y modo de indexación**
 
-![Configuración -- Sesiones de IA y directorios de conocimiento](../images/showcase-settings.png)
+![Pino nórdico configuración -- Apariencia, fondos dinámicos y modo de indexación](../images/showcase-settings.png)
 
 ## Características principales
 
@@ -37,6 +37,7 @@ Un entorno de búsqueda local ultrarrápido y de código abierto para desarrolla
 - **Compatible con Pinyin y CamelCase**: Soporte nativo para Pinyin completo / iniciales, abreviaturas CamelCase, sintaxis compuesta estilo Windows, penalización automática de `.gitignore` y directorios ruidosos, además de ordenación persistente por Frecency.
 - **Sesiones locales de IA de solo lectura y búsqueda de texto completo (MVP 2)**: Analizadores estrictamente de solo lectura para historiales locales de Antigravity / Gemini, Codex y Claude Code. El motor integrado `tantivy 0.27` + CJK Bigram/Unigram sin diccionario permite buscar en conversaciones largas completas y directorios de conocimiento configurados (Markdown / notas / código) mediante `fts:`, `fts:ai:`, `fts:doc:` o la pestaña superior de texto completo, devolviendo fragmentos resaltados y centrando la vista previa en los turnos coincidentes. El `IndexWriter` de 15 MB se libera inmediatamente tras cada confirmación con sincronización incremental por huella, sin escanear el contenido de todo el disco.
 - **Vista previa instantánea enriquecida e interacción fluida**: Resaltado de sintaxis de código, alternancia entre Markdown renderizado y código fuente, vista previa directa de imágenes de hasta 4 MB (incluyendo SVG en sandbox), exploración de directorios ordenada (clic para profundizar / doble clic para abrir), chips de filtro eliminables, historial de búsqueda y panel dividido arrastrable con memoria.
+- **8 temas de superficie completa, fondos ambientales e interfaz bilingüe**: Modos Sistema / Claro / Oscuro combinados con 8 paletas completas, logotipo vectorial Radar Pulse adaptable al color activo, cambio instantáneo entre chino simplificado e inglés y 4 efectos ambientales opcionales (Tormenta con gotas en cristal, Primera nieve con acumulación, Lluvia de meteoros y Luciérnagas con anillo luminoso en el divisor; desactivado por defecto con 0 KB y pausa automática al ocultarse).
 - **Experiencia completa de escritorio Windows**: Protección de instancia única con reactivación al relanzar, ocultación automática al perder el foco (con protección para diálogos nativos), detección real de IDE (Cursor / VS Code / IntelliJ IDEA, sin destellos de consola), atajo global personalizable e inicio automático sin UAC.
 
 ## Instalación y compilación desde código fuente

@@ -1,4 +1,5 @@
 import { ChevronRight, FileCode2, Folder } from "lucide-react";
+import type { Messages } from "./i18n";
 import type { DirPreviewEntry } from "./types";
 
 function formatShortSize(bytes: number): string {
@@ -11,11 +12,13 @@ function formatShortSize(bytes: number): string {
 export function DirectoryPreview({
   entries,
   truncated,
+  msg,
   onDrillDown,
   onOpenEntry,
 }: {
   entries: DirPreviewEntry[];
   truncated: boolean;
+  msg: Messages;
   onDrillDown: (entry: DirPreviewEntry) => void;
   onOpenEntry: (entry: DirPreviewEntry) => void;
 }) {
@@ -26,10 +29,7 @@ export function DirectoryPreview({
           className="text-[14px] font-medium"
           style={{ color: "var(--text-primary)" }}
         >
-          空目录
-        </p>
-        <p className="mt-1 text-[13px]" style={{ color: "var(--text-muted)" }}>
-          该文件夹内暂无可见子项
+          {msg.previewDirEmpty}
         </p>
       </div>
     );
@@ -45,9 +45,9 @@ export function DirectoryPreview({
         }}
       >
         <span>
-          共展示 {entries.length} 项{truncated ? "（已截断前 80 项）" : ""}
+          {truncated ? msg.previewDirTruncated : msg.resultsCount(entries.length)}
         </span>
-        <span>单击钻取 · 双击打开</span>
+        <span>{msg.previewDirTip}</span>
       </div>
 
       <div className="space-y-0.5">

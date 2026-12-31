@@ -15,60 +15,406 @@
     Consolas,
     monospace;
 
-  --bg-shell: #f4f7fb;
-  --bg-surface: #ffffff;
-  --bg-subtle: #edf2f8;
-  --bg-hover: rgba(15, 23, 42, 0.04);
-  --border-hairline: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  /* Default Light Theme: Glacier Cobalt (冰川钴蓝) */
+  --bg-canvas: #e9eef6;
+  --bg-chrome: #ecf0f6;
+  --bg-shell: #f3f6fb;
+  --bg-surface: #fdfefe;
+  --bg-subtle: #e5ebf4;
+  --bg-selected: rgba(37, 99, 235, 0.09);
+  --bg-hover: rgba(24, 52, 98, 0.045);
+  --border-hairline: rgba(24, 52, 98, 0.1);
+  --border-strong: rgba(24, 52, 98, 0.18);
+  --specular-top: rgba(255, 255, 255, 0.88);
 
-  --text-primary: #0f172a;
+  --text-primary: #111827;
   --text-secondary: #334155;
-  --text-muted: #52627a;
+  --text-muted: #526277;
 
-  --accent: #0066ff;
-  --accent-hover: #0052cc;
-  --accent-soft: rgba(0, 102, 255, 0.08);
-  --accent-line: rgba(0, 102, 255, 0.24);
+  /* Default accent: Cobalt (Light) */
+  --accent: #2563eb;
+  --accent-solid: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --accent-line: rgba(37, 99, 235, 0.32);
   --accent-ink: #ffffff;
+  --mark-bg: rgba(37, 99, 235, 0.14);
+  --mark-fg: #1d4ed8;
 
-  --syn-comment: #64748b;
-  --syn-keyword: #0055d4;
+  --syn-comment: #526277;
+  --syn-keyword: #1d4ed8;
   --syn-string: #0f766e;
   --syn-number: #b45309;
   --syn-type: #4338ca;
 
-  --grid-dot: rgba(15, 23, 42, 0.07);
+  --grid-dot: rgba(24, 52, 98, 0.075);
 }
 
+/* =========================================================================
+   Dark Mode Base: 1. Twilight Cobalt (午夜暮蓝紫)
+   ========================================================================= */
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-shell: #0b0f17;
-  --bg-surface: #101622;
-  --bg-subtle: #161f2e;
-  --bg-hover: rgba(226, 232, 240, 0.05);
-  --border-hairline: rgba(148, 163, 184, 0.14);
-  --border-strong: rgba(148, 163, 184, 0.24);
+  --bg-canvas: #171a26;
+  --bg-chrome: #25283a;
+  --bg-shell: #202333;
+  --bg-surface: #181b28;
+  --bg-subtle: #2b2f45;
+  --bg-selected: rgba(127, 178, 255, 0.17);
+  --bg-hover: rgba(176, 198, 245, 0.08);
+  --border-hairline: rgba(154, 174, 224, 0.15);
+  --border-strong: rgba(154, 174, 224, 0.27);
+  --specular-top: rgba(196, 214, 255, 0.14);
 
-  --text-primary: #f1f5f9;
-  --text-secondary: #cbd5e1;
-  --text-muted: #8fa1b9;
+  --text-primary: #eef2fc;
+  --text-secondary: #c9d3ea;
+  --text-muted: #93a0be;
 
-  --accent: #38bdf8;
-  --accent-hover: #7dd3fc;
-  --accent-soft: rgba(56, 189, 248, 0.12);
-  --accent-line: rgba(56, 189, 248, 0.34);
-  --accent-ink: #081220;
+  --accent: #7fb2ff;
+  --accent-solid: #4d8df6;
+  --accent-soft: rgba(127, 178, 255, 0.19);
+  --accent-line: rgba(127, 178, 255, 0.38);
+  --accent-ink: #0a1324;
+  --mark-bg: rgba(127, 178, 255, 0.22);
+  --mark-fg: #a5c9ff;
 
-  --syn-comment: #7b8fa8;
+  --syn-comment: #8e9cb8;
   --syn-keyword: #7dd3fc;
   --syn-string: #5eead4;
   --syn-number: #fbbf24;
   --syn-type: #a5b4fc;
 
-  --grid-dot: rgba(148, 163, 184, 0.1);
+  --grid-dot: rgba(160, 178, 224, 0.11);
 }
 
+/* =========================================================================
+   8 Full-Surface Atmospheric Color Themes (Light & Dark, WCAG AA Checked)
+   ========================================================================= */
+
+/* 2. Arctic Sky (晴空雾蓝) */
+[data-accent="sky"][data-theme="light"] {
+  --bg-canvas: #e0ebf6;
+  --bg-chrome: #e4edf5;
+  --bg-shell: #ebf2f8;
+  --bg-surface: #f5f9fc;
+  --bg-subtle: #dde8f2;
+  --bg-selected: rgba(15, 108, 189, 0.11);
+  --bg-hover: rgba(15, 62, 114, 0.048);
+  --border-hairline: rgba(20, 72, 126, 0.11);
+  --border-strong: rgba(20, 72, 126, 0.2);
+  --text-primary: #0f1f33;
+  --text-secondary: #2e4763;
+  --text-muted: #4e6782;
+  --accent: #0f6cbd;
+  --accent-solid: #0f6cbd;
+  --accent-soft: rgba(15, 108, 189, 0.12);
+  --accent-line: rgba(15, 108, 189, 0.32);
+  --accent-ink: #ffffff;
+  --mark-bg: rgba(15, 108, 189, 0.15);
+  --mark-fg: #0b5394;
+  --grid-dot: rgba(20, 72, 126, 0.08);
+}
+[data-accent="sky"][data-theme="dark"] {
+  --bg-canvas: #0b1119;
+  --bg-chrome: #182334;
+  --bg-shell: #141e2d;
+  --bg-surface: #0d131c;
+  --bg-subtle: #1e2d42;
+  --bg-selected: rgba(56, 189, 248, 0.18);
+  --bg-hover: rgba(132, 194, 248, 0.08);
+  --border-hairline: rgba(116, 174, 232, 0.16);
+  --border-strong: rgba(116, 174, 232, 0.28);
+  --text-primary: #edf5ff;
+  --text-secondary: #c2d6eb;
+  --text-muted: #84a0bd;
+  --accent: #38bdf8;
+  --accent-solid: #0284c7;
+  --accent-soft: rgba(56, 189, 248, 0.18);
+  --accent-line: rgba(56, 189, 248, 0.38);
+  --accent-ink: #061320;
+  --mark-bg: rgba(56, 189, 248, 0.22);
+  --mark-fg: #7dd3fc;
+  --grid-dot: rgba(116, 174, 232, 0.11);
+}
+
+/* 3. Celadon Teal (青瓷松雾) */
+[data-accent="teal"][data-theme="light"] {
+  --bg-canvas: #d9eae7;
+  --bg-chrome: #dceceb;
+  --bg-shell: #e5f3f1;
+  --bg-surface: #f0f9f8;
+  --bg-subtle: #d3e6e4;
+  --bg-selected: rgba(15, 118, 110, 0.11);
+  --bg-hover: rgba(17, 74, 70, 0.048);
+  --border-hairline: rgba(17, 78, 74, 0.12);
+  --border-strong: rgba(17, 78, 74, 0.21);
+  --text-primary: #102626;
+  --text-secondary: #2b4a49;
+  --text-muted: #496a68;
+  --accent: #0f766e;
+  --accent-solid: #0f766e;
+  --accent-soft: rgba(15, 118, 110, 0.12);
+  --accent-line: rgba(15, 118, 110, 0.32);
+  --accent-ink: #ffffff;
+  --mark-bg: rgba(15, 118, 110, 0.15);
+  --mark-fg: #115e59;
+  --grid-dot: rgba(17, 78, 74, 0.085);
+}
+[data-accent="teal"][data-theme="dark"] {
+  --bg-canvas: #0a1416;
+  --bg-chrome: #16282c;
+  --bg-shell: #122226;
+  --bg-surface: #0c1719;
+  --bg-subtle: #1c3237;
+  --bg-selected: rgba(94, 234, 212, 0.16);
+  --bg-hover: rgba(132, 224, 214, 0.08);
+  --border-hairline: rgba(112, 198, 192, 0.16);
+  --border-strong: rgba(112, 198, 192, 0.28);
+  --text-primary: #eaf7f6;
+  --text-secondary: #bed8d6;
+  --text-muted: #82a6a3;
+  --accent: #5eead4;
+  --accent-solid: #0d9488;
+  --accent-soft: rgba(94, 234, 212, 0.17);
+  --accent-line: rgba(94, 234, 212, 0.36);
+  --accent-ink: #051e1c;
+  --mark-bg: rgba(94, 234, 212, 0.2);
+  --mark-fg: #99f6e4;
+  --grid-dot: rgba(112, 198, 192, 0.11);
+}
+
+/* 4. Warm Coral / Vermilion (朱砂暖纸) */
+[data-accent="vermilion"][data-theme="light"] {
+  --bg-canvas: #efe0da;
+  --bg-chrome: #f2e3de;
+  --bg-shell: #f8ece8;
+  --bg-surface: #fff7f4;
+  --bg-subtle: #ecd9d3;
+  --bg-selected: rgba(220, 69, 24, 0.1);
+  --bg-hover: rgba(108, 46, 30, 0.048);
+  --border-hairline: rgba(116, 48, 32, 0.11);
+  --border-strong: rgba(116, 48, 32, 0.2);
+  --text-primary: #271714;
+  --text-secondary: #4e342e;
+  --text-muted: #72544d;
+  --accent: #c2410c;
+  --accent-solid: #dc4518;
+  --accent-soft: rgba(220, 69, 24, 0.12);
+  --accent-line: rgba(220, 69, 24, 0.34);
+  --accent-ink: #ffffff;
+  --mark-bg: rgba(232, 80, 26, 0.15);
+  --mark-fg: #b5360a;
+  --grid-dot: rgba(116, 48, 32, 0.08);
+}
+[data-accent="vermilion"][data-theme="dark"] {
+  --bg-canvas: #08080a;
+  --bg-chrome: #1e1b1e;
+  --bg-shell: #171518;
+  --bg-surface: #09090b;
+  --bg-subtle: #282226;
+  --bg-selected: rgba(240, 82, 59, 0.2);
+  --bg-hover: rgba(242, 148, 136, 0.08);
+  --border-hairline: rgba(226, 136, 128, 0.16);
+  --border-strong: rgba(226, 136, 128, 0.28);
+  --text-primary: #f6efef;
+  --text-secondary: #d4c4c4;
+  --text-muted: #9e8a8b;
+  --accent: #fb7185;
+  --accent-solid: #e14b38;
+  --accent-soft: rgba(240, 82, 59, 0.2);
+  --accent-line: rgba(251, 113, 133, 0.38);
+  --accent-ink: #1e080a;
+  --mark-bg: rgba(240, 82, 59, 0.22);
+  --mark-fg: #fda4af;
+  --grid-dot: rgba(226, 136, 128, 0.11);
+}
+
+/* 5. Periwinkle Indigo (星靛雾紫) */
+[data-accent="indigo"][data-theme="light"] {
+  --bg-canvas: #e3e5f5;
+  --bg-chrome: #e6e7f6;
+  --bg-shell: #eeeefa;
+  --bg-surface: #f7f7fe;
+  --bg-subtle: #dedff2;
+  --bg-selected: rgba(79, 70, 229, 0.1);
+  --bg-hover: rgba(49, 46, 129, 0.048);
+  --border-hairline: rgba(54, 48, 136, 0.11);
+  --border-strong: rgba(54, 48, 136, 0.2);
+  --text-primary: #181830;
+  --text-secondary: #3b3b5c;
+  --text-muted: #5c5e80;
+  --accent: #4338ca;
+  --accent-solid: #4f46e5;
+  --accent-soft: rgba(79, 70, 229, 0.12);
+  --accent-line: rgba(79, 70, 229, 0.32);
+  --accent-ink: #ffffff;
+  --mark-bg: rgba(79, 70, 229, 0.14);
+  --mark-fg: #3730a3;
+  --grid-dot: rgba(54, 48, 136, 0.08);
+}
+[data-accent="indigo"][data-theme="dark"] {
+  --bg-canvas: #11101f;
+  --bg-chrome: #211f38;
+  --bg-shell: #1b192f;
+  --bg-surface: #131222;
+  --bg-subtle: #292646;
+  --bg-selected: rgba(140, 146, 255, 0.19);
+  --bg-hover: rgba(176, 178, 252, 0.085);
+  --border-hairline: rgba(162, 160, 240, 0.16);
+  --border-strong: rgba(162, 160, 240, 0.28);
+  --text-primary: #f1f0fc;
+  --text-secondary: #cac8e8;
+  --text-muted: #9392ba;
+  --accent: #9da6ff;
+  --accent-solid: #6366f1;
+  --accent-soft: rgba(139, 146, 255, 0.2);
+  --accent-line: rgba(157, 166, 255, 0.38);
+  --accent-ink: #0f102b;
+  --mark-bg: rgba(139, 146, 255, 0.22);
+  --mark-fg: #c0c6ff;
+  --grid-dot: rgba(162, 160, 240, 0.11);
+}
+
+/* 6. Warm Sand / Blush Peach (暖樱杏沙) */
+[data-accent="peach"][data-theme="light"] {
+  --bg-canvas: #e8e0d4;
+  --bg-chrome: #eae3d7;
+  --bg-shell: #f1ebe0;
+  --bg-surface: #f9f5ec;
+  --bg-subtle: #e4dcd0;
+  --bg-selected: rgba(190, 75, 73, 0.1);
+  --bg-hover: rgba(104, 72, 54, 0.05);
+  --border-hairline: rgba(104, 72, 54, 0.12);
+  --border-strong: rgba(104, 72, 54, 0.21);
+  --text-primary: #281e1a;
+  --text-secondary: #513f38;
+  --text-muted: #745f57;
+  --accent: #be4b49;
+  --accent-solid: #c95652;
+  --accent-soft: rgba(201, 86, 82, 0.12);
+  --accent-line: rgba(201, 86, 82, 0.32);
+  --accent-ink: #ffffff;
+  --mark-bg: rgba(201, 86, 82, 0.14);
+  --mark-fg: #9f3533;
+  --grid-dot: rgba(104, 72, 54, 0.085);
+}
+[data-accent="peach"][data-theme="dark"] {
+  --bg-canvas: #151011;
+  --bg-chrome: #2a2123;
+  --bg-shell: #231b1d;
+  --bg-surface: #171213;
+  --bg-subtle: #34292b;
+  --bg-selected: rgba(242, 185, 168, 0.18);
+  --bg-hover: rgba(245, 198, 184, 0.085);
+  --border-hairline: rgba(226, 178, 166, 0.16);
+  --border-strong: rgba(226, 178, 166, 0.28);
+  --text-primary: #f7f0ec;
+  --text-secondary: #d9c8c2;
+  --text-muted: #a6918a;
+  --accent: #f5b7a3;
+  --accent-solid: #d97762;
+  --accent-soft: rgba(245, 183, 163, 0.18);
+  --accent-line: rgba(245, 183, 163, 0.36);
+  --accent-ink: #24100b;
+  --mark-bg: rgba(245, 183, 163, 0.21);
+  --mark-fg: #fed7ca;
+  --grid-dot: rgba(226, 178, 166, 0.11);
+}
+
+/* 7. Meadow Mint / Emerald (翠影护眼) */
+[data-accent="emerald"][data-theme="light"] {
+  --bg-canvas: #d9ebe2;
+  --bg-chrome: #deede6;
+  --bg-shell: #e5f3ec;
+  --bg-surface: #effaf5;
+  --bg-subtle: #d6e9e0;
+  --bg-selected: rgba(5, 150, 105, 0.11);
+  --bg-hover: rgba(20, 83, 54, 0.05);
+  --border-hairline: rgba(22, 88, 58, 0.12);
+  --border-strong: rgba(22, 88, 58, 0.21);
+  --text-primary: #12261c;
+  --text-secondary: #2d4d3d;
+  --text-muted: #4b6d5c;
+  --accent: #047857;
+  --accent-solid: #059669;
+  --accent-soft: rgba(5, 150, 105, 0.12);
+  --accent-line: rgba(5, 150, 105, 0.32);
+  --accent-ink: #ffffff;
+  --mark-bg: rgba(5, 150, 105, 0.14);
+  --mark-fg: #065f46;
+  --grid-dot: rgba(22, 88, 58, 0.085);
+}
+[data-accent="emerald"][data-theme="dark"] {
+  --bg-canvas: #0d1613;
+  --bg-chrome: #1f2d27;
+  --bg-shell: #1a2621;
+  --bg-surface: #101916;
+  --bg-subtle: #263830;
+  --bg-selected: rgba(74, 222, 128, 0.18);
+  --bg-hover: rgba(136, 222, 174, 0.085);
+  --border-hairline: rgba(124, 194, 154, 0.17);
+  --border-strong: rgba(124, 194, 154, 0.3);
+  --text-primary: #ecf7f1;
+  --text-secondary: #c2dacd;
+  --text-muted: #86a897;
+  --accent: #4ade80;
+  --accent-solid: #10b981;
+  --accent-soft: rgba(74, 222, 128, 0.18);
+  --accent-line: rgba(74, 222, 128, 0.36);
+  --accent-ink: #052014;
+  --mark-bg: rgba(74, 222, 128, 0.2);
+  --mark-fg: #86efac;
+  --grid-dot: rgba(124, 194, 154, 0.11);
+}
+
+/* 8. Warm Cream Parchment / Amber (琥珀暖卷) */
+[data-accent="amber"][data-theme="light"] {
+  --bg-canvas: #e9e2ce;
+  --bg-chrome: #ede6d4;
+  --bg-shell: #f3ecda;
+  --bg-surface: #fcf5e2;
+  --bg-subtle: #e7dfc9;
+  --bg-selected: rgba(180, 83, 9, 0.11);
+  --bg-hover: rgba(102, 72, 24, 0.052);
+  --border-hairline: rgba(110, 82, 34, 0.13);
+  --border-strong: rgba(110, 82, 34, 0.22);
+  --text-primary: #2a2114;
+  --text-secondary: #52422b;
+  --text-muted: #746146;
+  --accent: #b45309;
+  --accent-solid: #d97706;
+  --accent-soft: rgba(217, 119, 6, 0.13);
+  --accent-line: rgba(217, 119, 6, 0.34);
+  --accent-ink: #ffffff;
+  --mark-bg: rgba(217, 119, 6, 0.16);
+  --mark-fg: #92400e;
+  --grid-dot: rgba(110, 82, 34, 0.09);
+}
+[data-accent="amber"][data-theme="dark"] {
+  --bg-canvas: #120f0a;
+  --bg-chrome: #262016;
+  --bg-shell: #201a12;
+  --bg-surface: #14110c;
+  --bg-subtle: #30271b;
+  --bg-selected: rgba(245, 185, 91, 0.18);
+  --bg-hover: rgba(245, 204, 134, 0.085);
+  --border-hairline: rgba(226, 184, 114, 0.16);
+  --border-strong: rgba(226, 184, 114, 0.28);
+  --text-primary: #f7f2e6;
+  --text-secondary: #dacdb8;
+  --text-muted: #a6957c;
+  --accent: #f5b95b;
+  --accent-solid: #d97706;
+  --accent-soft: rgba(245, 185, 91, 0.18);
+  --accent-line: rgba(245, 185, 91, 0.36);
+  --accent-ink: #241404;
+  --mark-bg: rgba(245, 185, 91, 0.21);
+  --mark-fg: #fcd38d;
+  --grid-dot: rgba(226, 184, 114, 0.11);
+}
+
+/* =========================================================================
+   Base Layout & Micro-Controls
+   ========================================================================= */
 html,
 body,
 #root {
@@ -76,7 +422,8 @@ body,
   width: 100%;
   margin: 0;
   padding: 0;
-  background-color: var(--bg-shell);
+  overflow: hidden;
+  background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 14px;
@@ -95,23 +442,36 @@ body,
 
 .search-input::placeholder {
   color: var(--text-muted);
-  opacity: 1;
+  font-size: 13px;
+  font-weight: 400;
+  opacity: 0.8;
 }
 
 .search-input:focus-visible {
   outline: none;
-  box-shadow: inset 0 -1.5px 0 var(--accent);
 }
 
 button:focus-visible,
+select:focus-visible,
 [role="tab"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
+.kbd-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-muted);
+}
+
 .ui-transition {
-  transition-property: background-color, border-color, color, opacity, transform;
-  transition-duration: 160ms;
+  transition-property: background-color, border-color, color, opacity, transform, box-shadow;
+  transition-duration: 150ms;
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 

@@ -15,15 +15,10 @@ import {
   Folder,
   FolderOpen,
   GitBranch,
-  HelpCircle,
   History,
-  Moon,
-  PanelRight,
   RefreshCw,
-  Search,
   Settings,
   Sparkles,
-  Sun,
   Terminal,
   X,
 } from "lucide-react";
@@ -40,8 +35,19 @@ import {
   searchItems,
   setIndexMode,
 } from "./api";
-import appIconUrl from "./assets/app-icon.png";
+import {
+  applyAppearanceToDom,
+  getSystemTheme,
+  loadAppearancePrefs,
+  resolveTheme,
+  saveAppearancePrefs,
+  type AppearancePrefs,
+  type ResolvedTheme,
+} from "./appearance";
+import { BrandMark } from "./BrandMark";
 import { DirectoryPreview } from "./DirectoryPreview";
+import { DynamicBackground } from "./DynamicBackground";
+import { getMessages, type Messages } from "./i18n";
 import { ImagePreview } from "./ImagePreview";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { SessionPreview } from "./SessionPreview";
@@ -58,14 +64,11 @@ import type {
   SettingsSnapshot,
 } from "./types";
 
-type ThemeMode = "light" | "dark";
-
-const THEME_STORAGE_KEY = "nasus-find-theme-v3";
 const SHOW_PREVIEW_STORAGE_KEY = "nasus-find-show-preview-v1";
 const SPLIT_RATIO_STORAGE_KEY = "nasus-find-split-ratio-v1";
 const MD_MODE_STORAGE_KEY = "nasus-find-md-mode-v1";
 const HISTORY_STORAGE_KEY = "nasus-find-history-v1";
-const DEFAULT_SPLIT_PCT = 43;
+const DEFAULT_SPLIT_PCT = 44;
 const MAX_SEARCH_HISTORY = 20;
 
 interface FilterChip {
@@ -86,7 +89,7 @@ function loadSavedSplitPct(): number {
   if (typeof window === "undefined") return DEFAULT_SPLIT_PCT;
   const n = Number(window.localStorage.getItem(SPLIT_RATIO_STORAGE_KEY));
   if (!Number.isFinite(n)) return DEFAULT_SPLIT_PCT;
-  return Math.min(62, Math.max(28, n));
+  return Math.min(60, Math.max(30, n));
 }
 
 function loadSavedHistory(): string[] {
@@ -94,7 +97,9 @@ function loadSavedHistory(): string[] {
   try {
     const parsed = JSON.parse(window.localStorage.getItem(HISTORY_STORAGE_KEY) || "[]");
     if (Array.isArray(parsed)) {
-      return parsed.filter((v): v is string => typeof v === "string" && v.trim().length > 0).slice(0, MAX_SEARCH_HISTORY);
+      return parsed
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .slice(0, MAX_SEARCH_HISTORY);
     }
   } catch {
     // ignore corrupt history
@@ -102,7 +107,7 @@ function loadSavedHistory(): string[] {
   return [];
 }
 
-function extractFilterChips(query: string): FilterChip[] {
+function extractFilterChips(query: string, msg: Messages): FilterChip[] {
   const chips: FilterChip[] = [];
   const tokens = query.trim().split(/\s+/).filter(Boolean);
   for (const tok of tokens) {
@@ -124,16 +129,16 @@ function extractFilterChips(query: string): FilterChip[] {
 
     if (isStructured) {
       let label = tok;
-      if (lower.startsWith("fts:ai:")) label = "仅 AI 对话";
+      if (lower.startsWith("fts:ai:")) label = msg.chipFtsAi;
       else if (lower.startsWith("fts:doc:") || lower.startsWith("fts:docs:"))
-        label = "仅知识库";
-      else if (lower.startsWith("ext:")) label = `后缀 ${body.slice(4)}`;
-      else if (lower.startsWith("kind:")) label = `类别 ${body.slice(5)}`;
-      else if (lower.startsWith("size:")) label = `大小 ${body.slice(5)}`;
-      else if (lower.startsWith("dm:")) label = `日期 ${body.slice(3)}`;
-      else if (lower.startsWith("in:")) label = `目录 ${body.slice(3)}`;
-      else if (lower === "noext:") label = "无后缀";
-      else if (negated) label = `排除 ${body}`;
+        label = msg.chipFtsDoc;
+      else if (lower.startsWith("ext:")) label = msg.chipExt(body.slice(4));
+      else if (lower.startsWith("kind:")) label = msg.chipKind(body.slice(5));
+      else if (lower.startsWith("size:")) label = msg.chipSize(body.slice(5));
+      else if (lower.startsWith("dm:")) label = msg.chipDate(body.slice(3));
+      else if (lower.startsWith("in:")) label = msg.chipDir(body.slice(3));
+      else if (lower === "noext:") label = msg.chipNoExt;
+      else if (negated) label = msg.chipExclude(body);
       chips.push({ raw: tok, label, negated });
     }
   }
@@ -155,23 +160,6 @@ function removeQueryToken(query: string, tokenToRemove: string): string {
   return kept.join(" ");
 }
 
-const SCOPE_TABS = [
-  { id: "all", label: "全部", prefix: "" },
-  { id: "file", label: "文件", prefix: "f:" },
-  { id: "project", label: "仓库", prefix: "p:" },
-  { id: "ai", label: "AI 会话", prefix: "ai:" },
-  { id: "fts", label: "正文", prefix: "fts:" },
-];
-
-function getInitialTheme(): ThemeMode {
-  if (typeof window === "undefined") return "light";
-  const urlTheme = new URLSearchParams(window.location.search).get("theme");
-  if (urlTheme === "dark" || urlTheme === "light") return urlTheme;
-  const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-  if (saved === "dark" || saved === "light") return saved;
-  return "light";
-}
-
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "";
   if (bytes < 1024) return `${bytes} B`;
@@ -179,27 +167,9 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatRelativeTime(unixSecs: number): string {
-  if (!unixSecs) return "未知时间";
-  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSecs);
-  if (diff < 60) return "刚刚";
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
-  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)} 天前`;
-  const d = new Date(unixSecs * 1000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
 function formatElapsed(us: number): string {
   if (us < 1000) return `${us} µs`;
   return `${(us / 1000).toFixed(2)} ms`;
-}
-
-function kindText(kind: ItemKind, ext: string | null): string {
-  if (kind === "project") return "Git 仓库";
-  if (kind === "ai_session") return "AI 会话";
-  if (kind === "directory") return "目录";
-  return ext ? `${ext.toUpperCase()} 文件` : "文件";
 }
 
 function cleanPastedText(raw: string): string | null {
@@ -211,47 +181,52 @@ function cleanPastedText(raw: string): string | null {
     s = decodeURIComponent(s.replace(/^file:\/\/\//i, ""));
   }
 
-  // Strip surrounding quotes and trailing :line or :line:col (e.g. "D:\a\App.tsx":42:10)
   const strippedQuotes = s.replace(/^"(.*)"(?=(?::\d+){1,2}$|$)/, "$1");
   s = strippedQuotes.replace(/(?<=[A-Za-z0-9._\u4e00-\u9fa5])(?::\d+){1,2}$/, "");
 
   return s !== orig ? s : null;
 }
 
-function BrandMark() {
-  return (
-    <img
-      src={appIconUrl}
-      alt=""
-      width={22}
-      height={22}
-      aria-hidden="true"
-      className="h-[22px] w-[22px] shrink-0 object-contain"
-    />
-  );
-}
-
-function KindIcon({ kind, selected }: { kind: ItemKind; selected?: boolean }) {
+function KindIcon({
+  kind,
+  selected,
+}: {
+  kind: ItemKind;
+  selected?: boolean;
+}) {
   const color = selected
     ? "var(--accent)"
     : kind === "project"
-      ? "#059669"
+      ? "#10b981"
       : kind === "ai_session"
-        ? "#6366f1"
+        ? "#8b5cf6"
         : kind === "directory"
           ? "#d97706"
           : "var(--text-muted)";
 
-  switch (kind) {
-    case "project":
-      return <GitBranch className="h-4 w-4 shrink-0" style={{ color }} />;
-    case "ai_session":
-      return <Sparkles className="h-4 w-4 shrink-0" style={{ color }} />;
-    case "directory":
-      return <Folder className="h-4 w-4 shrink-0" style={{ color }} />;
-    default:
-      return <FileCode2 className="h-4 w-4 shrink-0" style={{ color }} />;
-  }
+  const iconEl = (() => {
+    switch (kind) {
+      case "project":
+        return <GitBranch className="h-3.5 w-3.5 shrink-0" style={{ color }} />;
+      case "ai_session":
+        return <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color }} />;
+      case "directory":
+        return <Folder className="h-3.5 w-3.5 shrink-0" style={{ color }} />;
+      default:
+        return <FileCode2 className="h-3.5 w-3.5 shrink-0" style={{ color }} />;
+    }
+  })();
+
+  return (
+    <div
+      className="h-6 w-6 rounded-md grid place-items-center shrink-0 mt-0.5"
+      style={{
+        backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-subtle)",
+      }}
+    >
+      {iconEl}
+    </div>
+  );
 }
 
 export default function App() {
@@ -261,7 +236,11 @@ export default function App() {
   const openBtnRef = useRef<HTMLButtonElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [appearance, setAppearance] = useState<AppearancePrefs>(loadAppearancePrefs);
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
+  const resolvedTheme = resolveTheme(appearance.mode, systemTheme);
+  const msg = useMemo(() => getMessages(appearance.language), [appearance.language]);
+
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -294,12 +273,37 @@ export default function App() {
   const [copied, setCopied] = useState(false);
 
   const selectedItem = results[selectedIndex] ?? null;
-  const filterChips = useMemo(() => extractFilterChips(query), [query]);
+  const filterChips = useMemo(() => extractFilterChips(query, msg), [query, msg]);
+
+  const scopeTabs = useMemo(
+    () => [
+      { id: "all", label: msg.scopeShortAll, prefix: "" },
+      { id: "file", label: msg.scopeShortFile, prefix: "f:" },
+      { id: "project", label: msg.scopeShortProject, prefix: "p:" },
+      { id: "ai", label: msg.scopeShortAi, prefix: "ai:" },
+      { id: "fts", label: msg.scopeShortFts, prefix: "fts:" },
+    ],
+    [msg]
+  );
+
+  // Follow OS color scheme changes live when mode === "system"
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = (ev: MediaQueryListEvent) =>
+      setSystemTheme(ev.matches ? "dark" : "light");
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-  }, [theme]);
+    applyAppearanceToDom(appearance, resolvedTheme);
+    saveAppearancePrefs(appearance);
+  }, [appearance, resolvedTheme]);
+
+  const updateAppearance = useCallback((patch: Partial<AppearancePrefs>) => {
+    setAppearance((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   useEffect(() => {
     window.localStorage.setItem(SHOW_PREVIEW_STORAGE_KEY, String(showPreview));
@@ -322,7 +326,7 @@ export default function App() {
       const rect = mainRef.current?.getBoundingClientRect();
       if (!rect || rect.width <= 0) return;
       const pct = ((ev.clientX - rect.left) / rect.width) * 100;
-      setLeftWidthPct(Math.min(62, Math.max(28, pct)));
+      setLeftWidthPct(Math.min(60, Math.max(30, pct)));
     };
     const onUp = () => setDraggingSplit(false);
     window.addEventListener("pointermove", onMove);
@@ -351,10 +355,10 @@ export default function App() {
     setHistoryCursor(-1);
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const showToast = useCallback((text: string) => {
+    setToast(text);
     window.setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
+      setToast((prev) => (prev === text ? null : prev));
     }, 2200);
   }, []);
 
@@ -363,7 +367,7 @@ export default function App() {
       const next = await getSettingsSnapshot();
       setSettingsSnapshot(next);
     } catch {
-      // ignore settings fetch error
+      // ignore
     }
   }, []);
 
@@ -372,7 +376,7 @@ export default function App() {
       const next = await getEngineStats();
       setStats(next);
     } catch {
-      // ignore stats errors
+      // ignore
     }
   }, []);
 
@@ -387,10 +391,10 @@ export default function App() {
           res.items.length === 0 ? 0 : Math.min(prev, res.items.length - 1)
         );
       } catch (err) {
-        showToast(`搜索失败：${String(err)}`);
+        showToast(msg.toastSearchFailed(String(err)));
       }
     },
-    [showToast]
+    [showToast, msg]
   );
 
   useEffect(() => {
@@ -420,7 +424,7 @@ export default function App() {
       unlistenShown?.();
       unlistenIndex?.();
     };
-  }, [refreshStats, runSearch]);
+  }, [refreshStats, refreshSettings, runSearch]);
 
   useEffect(() => {
     void runSearch(query);
@@ -433,8 +437,7 @@ export default function App() {
     }
   }, [selectedIndex]);
 
-  const previewQuery =
-    selectedItem?.kind === "ai_session" ? query : "";
+  const previewQuery = selectedItem?.kind === "ai_session" ? query : "";
 
   useEffect(() => {
     if (!selectedItem) {
@@ -466,9 +469,9 @@ export default function App() {
       void navigator.clipboard
         .writeText(text)
         .then(() => showToast(label))
-        .catch(() => showToast("剪贴板写入失败"));
+        .catch(() => showToast(msg.toastClipboardFailed));
     },
-    [showToast]
+    [showToast, msg]
   );
 
   const handleAction = useCallback(
@@ -483,8 +486,8 @@ export default function App() {
             : selectedItem.path;
         const copyLabel =
           selectedItem.kind === "ai_session" && preview?.content
-            ? "已复制完整对话内容"
-            : "已复制完整路径";
+            ? msg.toastCopiedChat
+            : msg.toastCopiedPath;
         try {
           await navigator.clipboard.writeText(copyTarget);
           setCopied(true);
@@ -492,7 +495,7 @@ export default function App() {
           await executeAction(selectedItem.path, "record_copy");
           showToast(copyLabel);
         } catch {
-          showToast("剪贴板写入失败");
+          showToast(msg.toastClipboardFailed);
         }
         return;
       }
@@ -505,8 +508,8 @@ export default function App() {
           : selectedItem.path;
 
       try {
-        const msg = await executeAction(resolvedPath, action);
-        showToast(msg);
+        const resMsg = await executeAction(resolvedPath, action);
+        showToast(resMsg);
         if (action === "open" || action === "ide" || action === "terminal") {
           window.setTimeout(() => {
             void hideWindow();
@@ -516,7 +519,7 @@ export default function App() {
         showToast(String(err));
       }
     },
-    [selectedItem, preview, showToast, query, recordSearchHistory]
+    [selectedItem, preview, showToast, query, recordSearchHistory, msg]
   );
 
   const handleDirDrillDown = useCallback((entry: DirPreviewEntry) => {
@@ -532,8 +535,8 @@ export default function App() {
   const handleOpenPathDirect = useCallback(
     async (targetPath: string) => {
       try {
-        const msg = await executeAction(targetPath, "open");
-        showToast(msg);
+        const resMsg = await executeAction(targetPath, "open");
+        showToast(resMsg);
         window.setTimeout(() => void hideWindow(), 120);
       } catch (err) {
         showToast(String(err));
@@ -565,6 +568,29 @@ export default function App() {
     return "";
   }, [query]);
 
+  const handleToggleIndexMode = useCallback(() => {
+    const isFull = stats?.indexMode === "full_disk";
+    if (!isFull && !settingsSnapshot?.ntfsService.connected) {
+      setHelpOpen(false);
+      setSettingsOpen(true);
+      void refreshSettings();
+      showToast(msg.toastNeedNtfsService);
+      return;
+    }
+    const nextMode = isFull ? "workspace" : "full_disk";
+    void setIndexMode(nextMode)
+      .then((snap) => {
+        setSettingsSnapshot(snap);
+        void refreshStats();
+        showToast(
+          nextMode === "full_disk"
+            ? msg.toastSwitchedFullDisk
+            : msg.toastSwitchedWorkspace
+        );
+      })
+      .catch((err) => showToast(String(err)));
+  }, [stats, settingsSnapshot, refreshSettings, refreshStats, showToast, msg]);
+
   const handleInputPaste = (e: ClipboardEvent<HTMLInputElement>) => {
     const pasted = e.clipboardData.getData("text");
     const cleaned = cleanPastedText(pasted);
@@ -572,7 +598,7 @@ export default function App() {
       e.preventDefault();
       setQuery(cleaned);
       setSelectedIndex(0);
-      showToast("已自动清洗粘贴路径");
+      showToast(msg.toastPastedCleaned);
     }
   };
 
@@ -625,7 +651,7 @@ export default function App() {
       ) {
         e.preventDefault();
         void rebuildIndex();
-        showToast("正在后台重新扫描工作区...");
+        showToast(msg.toastReindexing);
         return;
       }
 
@@ -642,10 +668,10 @@ export default function App() {
 
       if (e.ctrlKey && e.key === "Tab" && !settingsOpen && !helpOpen) {
         e.preventDefault();
-        const curIdx = SCOPE_TABS.findIndex((t) => t.prefix === activePrefix);
+        const curIdx = scopeTabs.findIndex((t) => t.prefix === activePrefix);
         const dir = e.shiftKey ? -1 : 1;
         const nextTab =
-          SCOPE_TABS[(curIdx + dir + SCOPE_TABS.length) % SCOPE_TABS.length];
+          scopeTabs[(curIdx + dir + scopeTabs.length) % scopeTabs.length];
         applyFilterPrefix(nextTab.prefix);
         return;
       }
@@ -655,7 +681,7 @@ export default function App() {
         if (!root) return;
         const focusables = Array.from(
           root.querySelectorAll<HTMLElement>(
-            'input:not([disabled]), button:not([disabled]), [role="tab"]:not([disabled]), [role="switch"]:not([disabled])'
+            'input:not([disabled]), select:not([disabled]), button:not([disabled]), [role="tab"]:not([disabled]), [role="switch"]:not([disabled]), [role="radio"]:not([disabled])'
           )
         ).filter((el) => el.offsetParent !== null);
         if (focusables.length === 0) return;
@@ -719,8 +745,8 @@ export default function App() {
             e.preventDefault();
             setSelectedIndex(idx);
             void executeAction(target.path, "open")
-              .then((msg) => {
-                showToast(msg);
+              .then((resMsg) => {
+                showToast(resMsg);
                 window.setTimeout(() => void hideWindow(), 120);
               })
               .catch((err) => showToast(String(err)));
@@ -764,7 +790,7 @@ export default function App() {
       } else if (e.ctrlKey && e.shiftKey && !e.altKey && keyLower === "c") {
         if (selectedItem) {
           e.preventDefault();
-          copyArbitraryText(selectedItem.name, "已复制文件名");
+          copyArbitraryText(selectedItem.name, msg.toastCopiedFilename);
         }
       } else if (e.ctrlKey && !e.shiftKey && !e.altKey) {
         if (keyLower === "o" && selectedItem) {
@@ -804,6 +830,8 @@ export default function App() {
     applyFilterPrefix,
     refreshSettings,
     showToast,
+    scopeTabs,
+    msg,
   ]);
 
   const previewLines = useMemo(() => {
@@ -811,90 +839,613 @@ export default function App() {
     return preview.content.split(/\r?\n/).slice(0, 260);
   }, [preview]);
 
+  // Shared preview reading body
+  const renderPreviewBody = () => {
+    if (previewLoading) {
+      return (
+        <p className="text-[13px]" style={{ color: "var(--text-muted)" }}>
+          {msg.previewLoading}
+        </p>
+      );
+    }
+    if (preview?.error) {
+      return (
+        <p className="text-[13px] text-rose-600 dark:text-rose-400">
+          {preview.error}
+        </p>
+      );
+    }
+    if (
+      preview?.kind === "ai_session" &&
+      preview.messages &&
+      preview.messages.length > 0
+    ) {
+      return (
+        <SessionPreview
+          messages={preview.messages}
+          toolSource={preview.toolSource}
+          truncated={preview.truncated}
+          highlightQuery={query}
+          msg={msg}
+          onCopyText={copyArbitraryText}
+        />
+      );
+    }
+    if (preview?.imageDataUrl && selectedItem) {
+      return (
+        <ImagePreview
+          src={preview.imageDataUrl}
+          name={selectedItem.name}
+          ext={selectedItem.ext}
+          sizeBytes={preview.sizeBytes}
+          msg={msg}
+        />
+      );
+    }
+    if (preview?.dirEntries) {
+      return (
+        <DirectoryPreview
+          entries={preview.dirEntries}
+          truncated={preview.truncated}
+          msg={msg}
+          onDrillDown={handleDirDrillDown}
+          onOpenEntry={(ent) => void handleOpenPathDirect(ent.path)}
+        />
+      );
+    }
+    if (preview?.binary) {
+      return (
+        <div className="h-full flex flex-col items-center justify-center text-center bg-precision-grid rounded-lg px-6">
+          <p
+            className="text-[14px] font-medium"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {preview.language === "image"
+              ? msg.previewImageTooBig
+              : msg.previewBinaryTitle}
+          </p>
+          <p className="mt-1 text-[13px]" style={{ color: "var(--text-muted)" }}>
+            {msg.previewBinaryTip(formatBytes(preview.sizeBytes))}
+          </p>
+        </div>
+      );
+    }
+    if (
+      preview?.language === "markdown" &&
+      mdRenderMode === "rendered" &&
+      preview.content
+    ) {
+      return (
+        <MarkdownPreview
+          content={preview.content}
+          truncated={preview.truncated}
+          msg={msg}
+          onCopyText={copyArbitraryText}
+        />
+      );
+    }
+    if (previewLines.length > 0) {
+      return (
+        <div
+          className={`font-code text-[12.5px] leading-6 ${
+            wrapLines ? "w-full" : "min-w-max"
+          }`}
+        >
+          {previewLines.map((line, i) => (
+            <div key={i} className="flex">
+              <span
+                className="w-9 shrink-0 pr-3 text-right select-none"
+                style={{ color: "var(--text-muted)", opacity: 0.7 }}
+              >
+                {i + 1}
+              </span>
+              <pre
+                className={`flex-1 ${
+                  wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre"
+                }`}
+                style={{ color: "var(--text-primary)" }}
+              >
+                {renderHighlightedLine(line, preview?.language ?? null)}
+              </pre>
+            </div>
+          ))}
+          {preview?.truncated && (
+            <p
+              className="mt-3 pt-2 text-[12.5px]"
+              style={{
+                color: "var(--text-muted)",
+                borderTop: "1px solid var(--border-hairline)",
+              }}
+            >
+              {msg.previewTruncated64k}
+            </p>
+          )}
+        </div>
+      );
+    }
+    return (
+      <p className="text-[13px]" style={{ color: "var(--text-muted)" }}>
+        {msg.previewNone}
+      </p>
+    );
+  };
+
+  // Shared preview header extra toggles (Markdown source/render + Wrap toggle + Copy)
+  const renderPreviewExtras = () => (
+    <div className="shrink-0 flex items-center gap-2.5 text-[12px]">
+      {preview?.language === "markdown" && previewLines.length > 0 && (
+        <button
+          type="button"
+          onClick={() =>
+            setMdRenderMode((m) => (m === "rendered" ? "source" : "rendered"))
+          }
+          className="ui-transition font-medium hover:opacity-80"
+          style={{ color: "var(--accent)" }}
+        >
+          {mdRenderMode === "rendered" ? msg.mdShowSource : msg.mdShowRendered}
+        </button>
+      )}
+      {selectedItem &&
+        selectedItem.kind !== "ai_session" &&
+        !preview?.imageDataUrl &&
+        !preview?.dirEntries &&
+        !(preview?.language === "markdown" && mdRenderMode === "rendered") &&
+        previewLines.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setWrapLines((v) => !v)}
+            className="ui-transition hover:opacity-80"
+            style={{
+              color: wrapLines ? "var(--accent)" : "var(--text-muted)",
+            }}
+          >
+            {wrapLines ? msg.wrapOn : msg.wrapOff}
+          </button>
+        )}
+      {selectedItem && (
+        <button
+          type="button"
+          onClick={() => void handleAction("record_copy")}
+          className="ui-transition inline-flex items-center gap-1 hover:opacity-80"
+          style={{ color: copied ? "var(--accent)" : "var(--text-muted)" }}
+        >
+          {copied ? (
+            <Check className="h-3.5 w-3.5" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" />
+          )}
+          {copied
+            ? msg.actionCopied
+            : selectedItem.kind === "ai_session"
+              ? msg.actionCopyChat
+              : msg.actionCopyPath}
+        </button>
+      )}
+    </div>
+  );
+
+  // Shared results list renderer (adapts row shape subtly per skin)
+  const renderResultsList = () => {
+    if (results.length === 0) {
+      return (
+        <div className="flex-1 flex flex-col items-center justify-center px-6 text-center bg-precision-grid">
+          <p
+            className="text-[14px] font-medium"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {stats?.indexing || (activePrefix === "fts:" && stats?.ftsIndexing)
+              ? activePrefix === "fts:"
+                ? msg.emptyFtsIndexing
+                : msg.emptyWorkspaceIndexing
+              : activePrefix === "fts:"
+                ? msg.emptyFtsNoResult
+                : activePrefix === "ai:"
+                  ? msg.emptyAiNoResult
+                  : msg.emptyGeneralNoResult}
+          </p>
+          <p
+            className="mt-1.5 text-[12.5px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {activePrefix === "fts:" ? msg.emptyFtsTip : msg.emptyGeneralTip}
+          </p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5">
+        {results.map((item, idx) => {
+          const selected = idx === selectedIndex;
+          return (
+            <button
+              key={item.id}
+              ref={(el) => {
+                itemRefs.current[idx] = el;
+              }}
+              type="button"
+              onClick={() => setSelectedIndex(idx)}
+              onDoubleClick={() => void handleAction("open")}
+              className="ui-transition relative w-full text-left flex items-start gap-2.5 px-2.5 py-2 rounded-[9px] hover:bg-[var(--bg-hover)]"
+              style={{
+                backgroundColor: selected ? "var(--bg-selected)" : undefined,
+                border: selected
+                  ? "1px solid var(--border-hairline)"
+                  : "1px solid transparent",
+                boxShadow: selected
+                  ? "inset 0 1px 0 var(--specular-top)"
+                  : undefined,
+              }}
+            >
+              <KindIcon kind={item.kind} selected={selected} />
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className="truncate text-[13.5px] leading-5"
+                    style={{
+                      color: "var(--text-primary)",
+                      fontWeight: selected ? 600 : 500,
+                    }}
+                  >
+                    {renderMatchedText(item.name, query)}
+                  </div>
+                  {idx < 9 && (
+                    <span
+                      className="kbd-chip shrink-0"
+                      style={{
+                        color: "var(--text-muted)",
+                      }}
+                      title={`Alt+${idx + 1}`}
+                    >
+                      {idx === 0 ? "Alt+1" : idx + 1}
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  className="mt-0.5 flex items-center gap-1.5 text-[12px] leading-4"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <span className="truncate">
+                    {item.kind === "ai_session" && item.subtitle
+                      ? `${item.subtitle} · ${item.parentDir}`
+                      : item.parentDir}
+                  </span>
+                  <span className="shrink-0">·</span>
+                  <span className="shrink-0">{item.matchReason}</span>
+                </div>
+
+                {item.snippet && item.snippet.length > 0 && (
+                  <p
+                    className="mt-1.5 text-[12.5px] leading-[18px] line-clamp-2"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {item.snippet.map((part, sIdx) =>
+                      part.hit ? (
+                        <mark
+                          key={sIdx}
+                          className="rounded px-1 font-medium"
+                          style={{
+                            backgroundColor: "var(--mark-bg)",
+                            color: "var(--mark-fg)",
+                          }}
+                        >
+                          {part.text}
+                        </mark>
+                      ) : (
+                        <span key={sIdx}>{part.text}</span>
+                      )
+                    )}
+                  </p>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // Shared Search History Dropdown
+  const renderHistoryPopover = () =>
+    historyOpen && searchHistory.length > 0 ? (
+      <div
+        className="absolute right-4 top-full z-40 mt-1.5 w-[350px] max-h-[250px] overflow-y-auto rounded-lg shadow-xl py-1"
+        style={{
+          backgroundColor: "var(--bg-surface)",
+          border: "1px solid var(--border-strong)",
+        }}
+      >
+        <div
+          className="flex items-center justify-between px-3 py-1.5 text-[12px]"
+          style={{
+            color: "var(--text-muted)",
+            borderBottom: "1px solid var(--border-hairline)",
+          }}
+        >
+          <span>{msg.historyHint}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchHistory([]);
+              setHistoryOpen(false);
+              setHistoryCursor(-1);
+              window.localStorage.removeItem(HISTORY_STORAGE_KEY);
+            }}
+            className="hover:opacity-80"
+            style={{ color: "var(--accent)" }}
+          >
+            {msg.clearHistory}
+          </button>
+        </div>
+        {searchHistory.map((h) => (
+          <button
+            key={h}
+            type="button"
+            onClick={() => {
+              setQuery(h);
+              setSelectedIndex(0);
+              setHistoryOpen(false);
+              inputRef.current?.focus();
+            }}
+            className="ui-transition w-full truncate px-3 py-1.5 text-left font-code text-[12.5px] hover:bg-[var(--bg-hover)]"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {h}
+          </button>
+        ))}
+      </div>
+    ) : null;
+
+  // Shared Active Structured Filter Chips Row
+  const renderFilterChipsRow = () =>
+    filterChips.length > 0 ? (
+      <div
+        className="flex items-center gap-1.5 flex-wrap px-4 py-1.5"
+        style={{
+          backgroundColor: "var(--bg-chrome)",
+          borderTop: "1px solid var(--border-hairline)",
+        }}
+      >
+        {filterChips.map((chip, idx) => (
+          <button
+            key={`${chip.raw}-${idx}`}
+            type="button"
+            onClick={() => {
+              setQuery((q) => removeQueryToken(q, chip.raw));
+              setSelectedIndex(0);
+              inputRef.current?.focus();
+            }}
+            title={msg.chipRemoveTitle(chip.raw)}
+            className="ui-transition inline-flex items-center gap-1 rounded px-2 py-0.5 font-code text-[11.5px] hover:opacity-80"
+            style={{
+              backgroundColor: chip.negated
+                ? "rgba(225, 29, 72, 0.12)"
+                : "var(--accent-soft)",
+              color: chip.negated ? "#e11d48" : "var(--accent)",
+            }}
+          >
+            <span>{chip.label}</span>
+            <X className="h-3 w-3" />
+          </button>
+        ))}
+      </div>
+    ) : null;
+
+  const openActionLabel =
+    selectedItem?.kind === "ai_session" ? msg.actionOpenChat : msg.actionOpen;
+
+  const statusText = toast ? (
+    <span style={{ color: "var(--accent)", fontWeight: 500 }}>{toast}</span>
+  ) : stats ? (
+    <span title={stats.roots.join("\n")}>
+      {stats.indexing
+        ? msg.statusIndexing
+        : msg.statusSummary(
+            stats.totalEntries,
+            stats.sessionCount,
+            stats.ftsEnabled,
+            stats.ftsIndexing,
+            stats.ftsDocCount,
+            stats.lastIndexedMs
+          )}
+    </span>
+  ) : null;
+
   return (
     <div
       ref={rootRef}
-      className="h-screen w-screen flex flex-col overflow-hidden select-none"
+      className="workbench-shell relative flex flex-col h-screen w-screen overflow-hidden select-none"
       style={{
-        backgroundColor: "var(--bg-shell)",
+        backgroundColor: "var(--bg-canvas)",
         color: "var(--text-primary)",
         border: "1px solid var(--border-hairline)",
+        boxShadow: "inset 0 1px 0 var(--specular-top)",
       }}
     >
-      {/* Top 2px precision scan rail */}
-      <div
-        className="h-[2px] w-full shrink-0 overflow-hidden"
-        style={{ backgroundColor: "var(--border-hairline)" }}
-      >
-        {stats?.indexing ? (
-          <div
-            className="h-full w-1/3 scan-bar"
-            style={{ backgroundColor: "var(--accent)" }}
-          />
-        ) : (
-          <div
-            className="h-full w-full opacity-60"
-            style={{
-              background:
-                "linear-gradient(90deg, var(--accent) 0%, transparent 45%)",
-            }}
-          />
-        )}
-      </div>
+      <DynamicBackground effect={appearance.dynamicBg} theme={resolvedTheme} />
 
-      {/* Header: Compact Masthead + Clean Search Bar + Segmented Scope Tabs */}
-      <header
-        className="shrink-0"
-        style={{
-          backgroundColor: "var(--bg-surface)",
-          borderBottom: "1px solid var(--border-hairline)",
-        }}
-      >
-        {/* Single-line Masthead & Window Controls */}
+      {/* Main Content Column */}
+      <div className="relative z-10 flex-1 min-w-0 min-h-0 flex flex-col">
+        {/* Top 2px precision scan rail */}
         <div
-          data-tauri-drag-region
-          className="flex items-center justify-between px-5 pt-3 pb-1"
+          className="h-[2px] w-full shrink-0 overflow-hidden"
+          style={{ backgroundColor: "var(--border-hairline)" }}
         >
-          <div className="flex items-center gap-2.5 pointer-events-none">
-            <BrandMark />
-            <span
-              className="text-[15px] font-semibold tracking-[-0.02em]"
-              style={{ color: "var(--text-primary)" }}
-            >
-              nasus-find
-            </span>
+          {stats?.indexing || stats?.ftsIndexing ? (
+            <div
+              className="h-full w-1/3 scan-bar"
+              style={{ backgroundColor: "var(--accent)" }}
+            />
+          ) : (
+            <div
+              className="h-full w-full opacity-50"
+              style={{
+                background:
+                  "linear-gradient(90deg, var(--accent) 0%, transparent 45%)",
+              }}
+            />
+          )}
+        </div>
+
+        {/* =================================================================
+            SINGLE FUSED TOP COMMAND BAR
+           ================================================================= */}
+        <header
+          data-tauri-drag-region
+          className="relative shrink-0 h-[54px] px-4 flex items-center gap-2.5"
+          style={{
+            backgroundColor: "var(--bg-chrome)",
+            borderBottom: "1px solid var(--border-hairline)",
+          }}
+        >
+          {/* Left Brand Mark (theme-reactive Chevron Command SVG) */}
+          <div
+            data-tauri-drag-region
+            title={`nasus-find (${shortcutLabel})`}
+            className="shrink-0 h-6 w-6 rounded-md grid place-items-center cursor-grab"
+          >
+            <BrandMark size={21} />
           </div>
 
-          <div className="flex items-center gap-2 text-[13px]">
-            <span
-              className="pointer-events-none pr-1"
+          {settingsOpen ? (
+            <div
+              data-tauri-drag-region
+              className="flex-1 min-w-0 flex items-center gap-2.5"
+            >
+              <span
+                className="text-[14.5px] font-semibold tracking-[-0.01em]"
+                style={{ color: "var(--text-primary)" }}
+              >
+                nasus-find
+              </span>
+              <span
+                className="text-[12.5px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                · {msg.settingsTitle}
+              </span>
+            </div>
+          ) : (
+            <>
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setSelectedIndex(0);
+                  setHistoryCursor(-1);
+                }}
+                onPaste={handleInputPaste}
+                placeholder={msg.searchPlaceholder}
+                aria-label={msg.searchAriaLabel}
+                className="search-input flex-1 min-w-0 bg-transparent text-[15px] tracking-[-0.01em]"
+                style={{ color: "var(--text-primary)" }}
+                spellCheck={false}
+                autoComplete="off"
+              />
+
+              {searchHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen((v) => !v)}
+                  title={msg.historyTitle}
+                  aria-label={msg.historyTitle}
+                  className="ui-transition shrink-0 rounded-md p-1 hover:bg-[var(--bg-hover)]"
+                  style={{
+                    color: historyOpen ? "var(--accent)" : "var(--text-muted)",
+                  }}
+                >
+                  <History className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setSelectedIndex(0);
+                    setHistoryCursor(-1);
+                    inputRef.current?.focus();
+                  }}
+                  className="ui-transition shrink-0 text-[12px] hover:opacity-80"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {msg.clear}
+                </button>
+              )}
+
+              {queryWarning && (
+                <span className="shrink-0 text-[12px] text-amber-600 dark:text-amber-400">
+                  {queryWarning}
+                </span>
+              )}
+
+              <span
+                className="shrink-0 font-code text-[12px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {formatElapsed(elapsedUs)}
+              </span>
+
+              {/* Inline Compact Scope Switcher */}
+              <div
+                role="tablist"
+                aria-label="Scope"
+                className="shrink-0 inline-flex items-center gap-0.5 p-0.5 rounded-[8px]"
+                style={{
+                  backgroundColor: "var(--bg-subtle)",
+                  border: "1px solid var(--border-hairline)",
+                }}
+              >
+                {scopeTabs.map((tab) => {
+                  const active = activePrefix === tab.prefix;
+                  return (
+                    <button
+                      key={tab.id}
+                      role="tab"
+                      aria-selected={active}
+                      type="button"
+                      onClick={() => applyFilterPrefix(tab.prefix)}
+                      className="ui-transition px-2 py-1 text-[12px] rounded-[5px]"
+                      style={{
+                        backgroundColor: active
+                          ? "var(--bg-selected)"
+                          : "transparent",
+                        color: active
+                          ? "var(--text-primary)"
+                          : "var(--text-muted)",
+                        fontWeight: active ? 600 : 400,
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {/* Right compact utility controls */}
+          <div className="shrink-0 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                void rebuildIndex();
+                showToast(msg.toastReindexing);
+              }}
+              title={msg.reindexTooltip}
+              aria-label={msg.reindexTooltip}
+              className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-muted)" }}
             >
-              {shortcutLabel}
-            </span>
-            <button
-              type="button"
-              onClick={() => setHelpOpen((v) => !v)}
-              title="搜索语法与快捷键速查 (Ctrl+/)"
-              aria-label="搜索语法与快捷键速查"
-              className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
-              style={{
-                color: helpOpen ? "var(--accent)" : "var(--text-muted)",
-              }}
-            >
-              <HelpCircle className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowPreview((v) => !v)}
-              title="展开 / 折叠右侧预览 (Alt+P)"
-              aria-label="展开或折叠右侧预览"
-              className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
-              style={{
-                color: showPreview ? "var(--text-muted)" : "var(--accent)",
-              }}
-            >
-              <PanelRight className="h-4 w-4" />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${stats?.indexing ? "animate-spin" : ""}`}
+                style={stats?.indexing ? { color: "var(--accent)" } : undefined}
+              />
             </button>
             <button
               type="button"
@@ -906,8 +1457,8 @@ export default function App() {
                   return next;
                 });
               }}
-              title="索引目录与偏好设置 (Ctrl+,)"
-              aria-label="索引目录与偏好设置"
+              title={msg.settingsTooltip}
+              aria-label={msg.settingsTooltip}
               className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
               style={{
                 color: settingsOpen ? "var(--accent)" : "var(--text-muted)",
@@ -917,806 +1468,256 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-              title={theme === "light" ? "切换至深色外观" : "切换至清爽浅色外观"}
-              aria-label={
-                theme === "light" ? "切换至深色外观" : "切换至清爽浅色外观"
-              }
-              className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              {theme === "light" ? (
-                <Moon className="h-4 w-4" />
-              ) : (
-                <Sun className="h-4 w-4" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void rebuildIndex();
-                showToast("正在后台重新扫描工作区...");
-              }}
-              title="重新构建索引"
-              aria-label="重新构建索引"
-              className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${stats?.indexing ? "animate-spin" : ""}`}
-                style={stats?.indexing ? { color: "var(--accent)" } : undefined}
-              />
-            </button>
-            <button
-              type="button"
               onClick={() => void hideWindow()}
-              title="隐藏窗口 (Esc)"
-              aria-label="隐藏窗口"
+              title={msg.hideTooltip}
+              aria-label={msg.hideTooltip}
               className="ui-transition rounded-md p-1.5 hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-muted)" }}
             >
               <X className="h-4 w-4" />
             </button>
           </div>
-        </div>
 
-        {!settingsOpen && (
-          <>
-            {/* Primary Search Bar */}
-            <div className="relative flex items-center gap-3 px-5 py-3">
-          <Search
-            className="h-5 w-5 shrink-0"
-            style={{ color: "var(--accent)" }}
-          />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setSelectedIndex(0);
-              setHistoryCursor(-1);
+          {renderHistoryPopover()}
+        </header>
+
+        {!settingsOpen && renderFilterChipsRow()}
+
+        {/* =================================================================
+            MAIN STAGE (Settings Panel OR Dual-Pane Results + Preview)
+           ================================================================= */}
+        {settingsOpen ? (
+          <SettingsPanel
+            snapshot={settingsSnapshot}
+            appearance={appearance}
+            msg={msg}
+            onAppearanceChange={updateAppearance}
+            onChange={(next) => {
+              setSettingsSnapshot(next);
+              if (next.config.shortcut) {
+                setShortcutLabel(next.config.shortcut);
+              }
+              void refreshStats();
             }}
-            onPaste={handleInputPaste}
-            placeholder="搜索文件、拼音、驼峰或语法（如 fts:分布式锁、ext:rs;ts、!node_modules，按 Ctrl+/ 看速查）"
-            aria-label="搜索本地文件、仓库或 AI 会话"
-            className="search-input w-full bg-transparent text-[18px] tracking-[-0.01em] focus:outline-none"
-            style={{ color: "var(--text-primary)" }}
-            spellCheck={false}
-            autoComplete="off"
+            onClose={() => {
+              setSettingsOpen(false);
+              window.setTimeout(() => inputRef.current?.focus(), 0);
+            }}
+            onToast={showToast}
           />
-          {searchHistory.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setHistoryOpen((v) => !v)}
-              title="最近搜索历史 (Alt+↑/↓)"
-              aria-label="最近搜索历史"
-              className="ui-transition shrink-0 rounded-md p-1 hover:bg-[var(--bg-hover)]"
+        ) : (
+          <main ref={mainRef} className="flex-1 min-h-0 flex">
+            {/* Left Results Pane */}
+            <section
+              className="flex flex-col min-h-0 shrink-0"
               style={{
-                color: historyOpen ? "var(--accent)" : "var(--text-muted)",
+                width: showPreview ? `${leftWidthPct}%` : "100%",
+                backgroundColor: "var(--bg-shell)",
               }}
             >
-              <History className="h-4 w-4" />
-            </button>
-          )}
-          {query && (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery("");
-                setSelectedIndex(0);
-                setHistoryCursor(-1);
-                inputRef.current?.focus();
-              }}
-              className="ui-transition shrink-0 text-[13px] hover:opacity-80"
-              style={{ color: "var(--text-muted)" }}
-            >
-              清空
-            </button>
-          )}
-          <span
-            className="shrink-0 w-[64px] text-right text-[13px] font-medium"
-            style={{ color: "var(--accent)" }}
-          >
-            {formatElapsed(elapsedUs)}
-          </span>
-
-          {historyOpen && searchHistory.length > 0 && (
-            <div
-              className="absolute right-5 top-full z-40 mt-1 w-[360px] max-h-[260px] overflow-y-auto rounded-lg shadow-lg py-1"
-              style={{
-                backgroundColor: "var(--bg-surface)",
-                border: "1px solid var(--border-strong)",
-              }}
-            >
+              {/* Compact List Sub-header */}
               <div
-                className="flex items-center justify-between px-3 py-1.5 text-[12px]"
-                style={{
-                  color: "var(--text-muted)",
-                  borderBottom: "1px solid var(--border-hairline)",
-                }}
+                className="shrink-0 flex items-center justify-between text-[11.5px] px-3.5 pt-2.5 pb-1"
+                style={{ color: "var(--text-muted)" }}
               >
-                <span>最近搜索（Alt+↑ / ↓ 快速回溯）</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchHistory([]);
-                    setHistoryOpen(false);
-                    setHistoryCursor(-1);
-                    window.localStorage.removeItem(HISTORY_STORAGE_KEY);
-                  }}
-                  className="hover:opacity-80"
-                  style={{ color: "var(--accent)" }}
-                >
-                  清空历史
-                </button>
+                <span>
+                  {msg.resultsListHeader(results.length, activePrefix === "fts:")}
+                </span>
+                <span>{msg.sortHint(activePrefix === "fts:")}</span>
               </div>
-              {searchHistory.map((h) => (
-                <button
-                  key={h}
-                  type="button"
-                  onClick={() => {
-                    setQuery(h);
-                    setSelectedIndex(0);
-                    setHistoryOpen(false);
-                    inputRef.current?.focus();
-                  }}
-                  className="ui-transition w-full truncate px-3 py-1.5 text-left font-code text-[13px] hover:bg-[var(--bg-hover)]"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  {h}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
 
-        {/* Connected Segmented Scope Tabs */}
-        <div className="flex items-center justify-between px-5">
-          <div
-            role="tablist"
-            aria-label="检索范围"
-            className="flex items-center gap-5"
-          >
-            {SCOPE_TABS.map((tab) => {
-              const active = activePrefix === tab.prefix;
-              return (
-                <button
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={active}
-                  type="button"
-                  onClick={() => applyFilterPrefix(tab.prefix)}
-                  className="ui-transition relative pb-2.5 text-[13px]"
-                  style={{
-                    color: active ? "var(--text-primary)" : "var(--text-muted)",
-                    fontWeight: active ? 600 : 400,
+              {renderResultsList()}
+            </section>
+
+            {/* Draggable Split Divider + Right Instant Preview Stage */}
+            {showPreview && (
+              <>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize split pane"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    setDraggingSplit(true);
                   }}
+                  onDoubleClick={() => setLeftWidthPct(DEFAULT_SPLIT_PCT)}
+                  className="w-[5px] -mx-[2px] z-10 shrink-0 cursor-col-resize flex justify-center"
                 >
-                  {tab.label}
-                  <span
-                    className="ui-transition absolute bottom-0 left-0 right-0 h-[2px] rounded-full"
+                  <div
+                    className="w-[1px] h-full ui-transition"
                     style={{
-                      backgroundColor: active ? "var(--accent)" : "transparent",
+                      backgroundColor: draggingSplit
+                        ? "var(--accent)"
+                        : "var(--border-hairline)",
                     }}
                   />
-                </button>
-              );
-            })}
-          </div>
-          <div className="pb-2.5 flex items-center gap-3 text-[13px]">
-            {queryWarning && (
-              <span className="text-amber-600 dark:text-amber-400">
-                {queryWarning}
-              </span>
+                </div>
+
+                <section
+                  className="flex-1 min-w-0 flex flex-col min-h-0"
+                  style={{ backgroundColor: "var(--bg-surface)" }}
+                >
+                  {selectedItem ? (
+                    <>
+                      {/* Slim 40px 1-line breadcrumb preview header */}
+                      <div
+                        className="shrink-0 h-[40px] px-4 flex items-center justify-between gap-3"
+                        style={{
+                          borderBottom: "1px solid var(--border-hairline)",
+                        }}
+                      >
+                        <div className="min-w-0 flex items-baseline gap-2 truncate">
+                          <h2
+                            className="truncate text-[13px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            {selectedItem.name}
+                          </h2>
+                          <span
+                            className="truncate text-[12px] select-text"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {selectedItem.kind === "ai_session" &&
+                            (selectedItem.workspaceDir ||
+                              preview?.workspaceDir)
+                              ? selectedItem.workspaceDir ||
+                                preview?.workspaceDir
+                              : selectedItem.parentDir}
+                          </span>
+                        </div>
+                        {renderPreviewExtras()}
+                      </div>
+
+                      {/* Open Preview Reading Canvas */}
+                      <div
+                        tabIndex={-1}
+                        className="flex-1 min-h-0 overflow-auto px-5 py-4 select-text"
+                      >
+                        {renderPreviewBody()}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex-1 flex flex-col items-center justify-center px-6 text-center bg-precision-grid">
+                      <p
+                        className="text-[14px] font-medium"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        {msg.previewEmptyTitle}
+                      </p>
+                      <p
+                        className="mt-1 text-[12.5px]"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {msg.previewEmptyTip}
+                      </p>
+                    </div>
+                  )}
+                </section>
+              </>
             )}
+          </main>
+        )}
+
+        {/* =================================================================
+            BOTTOM ACTION & STATUS BAR
+           ================================================================= */}
+        <footer
+          className="shrink-0 h-[40px] px-3.5 flex items-center justify-between text-[12px]"
+          style={{
+            backgroundColor: "var(--bg-chrome)",
+            borderTop: "1px solid var(--border-hairline)",
+            color: "var(--text-muted)",
+          }}
+        >
+          <div className="min-w-0 flex items-center gap-2.5 truncate">
             <button
               type="button"
-              onClick={() => {
-                const isFull = stats?.indexMode === "full_disk";
-                if (!isFull && !settingsSnapshot?.ntfsService.connected) {
-                  setHelpOpen(false);
-                  setSettingsOpen(true);
-                  void refreshSettings();
-                  showToast("开启全盘模式需先安装独立 NTFS 服务");
-                  return;
-                }
-                const nextMode = isFull ? "workspace" : "full_disk";
-                void setIndexMode(nextMode)
-                  .then((snap) => {
-                    setSettingsSnapshot(snap);
-                    void refreshStats();
-                    showToast(
-                      nextMode === "full_disk"
-                        ? "已切换至全盘 NTFS 秒搜模式"
-                        : "已切换至仅工作区模式"
-                    );
-                  })
-                  .catch((err) => showToast(String(err)));
-              }}
-              title="切换仅工作区 / 全盘 NTFS 模式"
-              className="ui-transition rounded px-2 py-0.5 text-[12px] font-medium hover:opacity-85"
+              onClick={handleToggleIndexMode}
+              title={msg.modeToggleTitle}
+              className="ui-transition shrink-0 font-medium hover:opacity-80"
               style={{
-                backgroundColor:
-                  stats?.indexMode === "full_disk"
-                    ? "var(--accent-soft)"
-                    : "var(--bg-subtle)",
                 color:
                   stats?.indexMode === "full_disk"
                     ? "var(--accent)"
-                    : "var(--text-muted)",
+                    : "var(--text-secondary)",
               }}
             >
-              {stats?.indexMode === "full_disk" ? "全盘 NTFS" : "工作区"}
+              {stats?.indexMode === "full_disk"
+                ? msg.modeFullDisk
+                : msg.modeWorkspace}
             </button>
-            <span style={{ color: "var(--text-muted)" }}>
-              {results.length} 项结果
-            </span>
+            <span>·</span>
+            <span className="truncate">{statusText}</span>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => setHelpOpen((v) => !v)}
+              className="ui-transition shrink-0 hover:opacity-80"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {msg.footerSyntaxShort}
+            </button>
           </div>
-        </div>
 
-        {/* Active Structured Filter Chips (only shown when structured syntax is active) */}
-        {filterChips.length > 0 && (
-          <div
-            className="flex items-center gap-1.5 flex-wrap px-5 py-1.5"
-            style={{
-              backgroundColor: "var(--bg-shell)",
-              borderTop: "1px solid var(--border-hairline)",
-            }}
-          >
-            {filterChips.map((chip, idx) => (
+          {!settingsOpen && selectedItem ? (
+            <div className="shrink-0 flex items-center gap-3 pl-3">
               <button
-                key={`${chip.raw}-${idx}`}
                 type="button"
-                onClick={() => {
-                  setQuery((q) => removeQueryToken(q, chip.raw));
-                  setSelectedIndex(0);
-                  inputRef.current?.focus();
-                }}
-                title={`点击移除筛选：${chip.raw}`}
-                className="ui-transition inline-flex items-center gap-1 rounded px-2 py-0.5 font-code text-[12px] hover:opacity-80"
-                style={{
-                  backgroundColor: chip.negated
-                    ? "rgba(225, 29, 72, 0.1)"
-                    : "var(--accent-soft)",
-                  color: chip.negated ? "#e11d48" : "var(--accent)",
-                }}
+                onClick={() => void handleAction("ide")}
+                className="ui-transition inline-flex items-center gap-1.5 hover:opacity-80"
+                style={{ color: "var(--text-secondary)" }}
               >
-                <span>{chip.label}</span>
-                <X className="h-3 w-3" />
+                <Code2 className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
+                <span>{msg.actionIde}</span>
+                <span className="kbd-chip">Ctrl+E</span>
               </button>
-            ))}
-          </div>
-        )}
-          </>
-        )}
-      </header>
-
-      {/* Main Workspace Split or Settings View */}
-      {settingsOpen ? (
-        <SettingsPanel
-          snapshot={settingsSnapshot}
-          onChange={(next) => {
-            setSettingsSnapshot(next);
-            if (next.config.shortcut) {
-              setShortcutLabel(next.config.shortcut);
-            }
-            void refreshStats();
-          }}
-          onClose={() => {
-            setSettingsOpen(false);
-            window.setTimeout(() => inputRef.current?.focus(), 0);
-          }}
-          onToast={showToast}
-        />
-      ) : (
-        <main ref={mainRef} className="flex-1 min-h-0 flex">
-        {/* Left Results Rail */}
-        <section
-          className="flex flex-col min-h-0 shrink-0"
-          style={{
-            width: showPreview ? `${leftWidthPct}%` : "100%",
-            backgroundColor: "var(--bg-shell)",
-          }}
-        >
-          {results.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center px-6 text-center bg-precision-grid">
-              <p
-                className="text-[14px] font-medium"
-                style={{ color: "var(--text-primary)" }}
+              <button
+                type="button"
+                onClick={() => void handleAction("terminal")}
+                className="ui-transition inline-flex items-center gap-1.5 hover:opacity-80"
+                style={{ color: "var(--text-secondary)" }}
               >
-                {stats?.indexing || (activePrefix === "fts:" && stats?.ftsIndexing)
-                  ? activePrefix === "fts:"
-                    ? "正在构建全文正文索引..."
-                    : "正在建立工作区索引..."
-                  : activePrefix === "fts:"
-                    ? "未找到匹配的正文内容"
-                    : activePrefix === "ai:"
-                      ? "未找到匹配的本地 AI 会话记录"
-                      : "没有匹配的文件或仓库"}
-              </p>
-              <p
-                className="mt-1.5 text-[13px]"
-                style={{ color: "var(--text-muted)" }}
+                <Terminal className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
+                <span>{msg.actionTerminal}</span>
+                <span className="kbd-chip">Ctrl+T</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleAction("reveal")}
+                className="ui-transition inline-flex items-center gap-1.5 hover:opacity-80"
+                style={{ color: "var(--text-secondary)" }}
               >
-                {activePrefix === "fts:"
-                  ? "支持检索 AI 长对话与知识库文档正文，可在设置 (Ctrl+,) 中添加知识库目录"
-                  : "支持拼音首字母、驼峰缩写，或输入 fts: / p: / ext: 精准筛选"}
-              </p>
+                <FolderOpen className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
+                <span>{msg.actionReveal}</span>
+                <span className="kbd-chip">Ctrl+O</span>
+              </button>
+              <button
+                ref={openBtnRef}
+                type="button"
+                onClick={() => void handleAction("open")}
+                className="ui-transition inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] text-[12.5px] font-medium hover:opacity-90"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  border: "1px solid var(--accent-line)",
+                  color: "var(--accent)",
+                }}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{openActionLabel}</span>
+                <span className="font-code text-[11px]">↵</span>
+              </button>
             </div>
           ) : (
-            <div className="flex-1 overflow-y-auto py-1.5">
-              {results.map((item, idx) => {
-                const selected = idx === selectedIndex;
-                return (
-                  <button
-                    key={item.id}
-                    ref={(el) => {
-                      itemRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    onClick={() => setSelectedIndex(idx)}
-                    onDoubleClick={() => void handleAction("open")}
-                    className="ui-transition relative w-full text-left px-5 py-2.5 flex items-start gap-3 hover:bg-[var(--bg-hover)]"
-                    style={{
-                      backgroundColor: selected
-                        ? "var(--accent-soft)"
-                        : undefined,
-                    }}
-                  >
-                    <span
-                      className="ui-transition absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full"
-                      style={{
-                        backgroundColor: selected
-                          ? "var(--accent)"
-                          : "transparent",
-                      }}
-                    />
-                    <div className="mt-0.5">
-                      <KindIcon kind={item.kind} selected={selected} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <div
-                          className="truncate text-[14px] leading-5"
-                          style={{
-                            color: "var(--text-primary)",
-                            fontWeight: selected ? 600 : 500,
-                          }}
-                        >
-                          {renderMatchedText(item.name, query)}
-                        </div>
-                        {idx < 9 && (
-                          <span
-                            className="shrink-0 font-code text-[13px]"
-                            style={{ color: "var(--text-muted)", opacity: 0.65 }}
-                            title={`按 Alt+${idx + 1} 直接打开`}
-                          >
-                            {idx + 1}
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className="mt-0.5 flex items-center gap-1.5 text-[13px] leading-5"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        <span className="truncate">
-                          {item.kind === "ai_session" && item.subtitle
-                            ? `${item.subtitle} · ${item.parentDir}`
-                            : item.parentDir}
-                        </span>
-                        <span className="shrink-0">·</span>
-                        <span className="shrink-0">{item.matchReason}</span>
-                      </div>
-                      {item.snippet && item.snippet.length > 0 && (
-                        <p
-                          className="mt-1 text-[12.5px] leading-[18px] line-clamp-2"
-                          style={{ color: "var(--text-secondary)" }}
-                        >
-                          {item.snippet.map((part, sIdx) =>
-                            part.hit ? (
-                              <mark
-                                key={sIdx}
-                                className="rounded px-0.5 font-semibold"
-                                style={{
-                                  backgroundColor: "var(--accent-soft)",
-                                  color: "var(--accent)",
-                                }}
-                              >
-                                {part.text}
-                              </mark>
-                            ) : (
-                              <span key={sIdx}>{part.text}</span>
-                            )
-                          )}
-                        </p>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
+            <div className="shrink-0 pl-3 font-code text-[11.5px]">
+              {shortcutLabel}
             </div>
           )}
-        </section>
-
-        {/* Draggable Split Divider + Right Instant Preview Stage */}
-        {showPreview && (
-          <>
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="拖拽调节左右分栏宽度，双击重置"
-            title="拖拽调节预览宽度（双击重置）"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              setDraggingSplit(true);
-            }}
-            onDoubleClick={() => setLeftWidthPct(DEFAULT_SPLIT_PCT)}
-            className="w-[5px] -mx-[2px] z-10 shrink-0 cursor-col-resize flex justify-center group"
-          >
-            <div
-              className="w-[1px] h-full ui-transition"
-              style={{
-                backgroundColor: draggingSplit
-                  ? "var(--accent)"
-                  : "var(--border-hairline)",
-              }}
-            />
-          </div>
-        <section
-          className="flex-1 min-w-0 flex flex-col min-h-0"
-          style={{ backgroundColor: "var(--bg-surface)" }}
-        >
-          {selectedItem ? (
-            <>
-              {/* Item Header + Primary CTA + Windows-Consistent Inline Commands */}
-              <div
-                className="shrink-0 px-5 py-4"
-                style={{ borderBottom: "1px solid var(--border-hairline)" }}
-              >
-                <div className="flex items-baseline justify-between gap-3">
-                  <h2
-                    className="truncate text-[14px] font-semibold"
-                    style={{ color: "var(--text-primary)" }}
-                  >
-                    {selectedItem.name}
-                  </h2>
-                  <span
-                    className="shrink-0 text-[13px]"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    {selectedItem.kind === "ai_session"
-                      ? `${preview?.toolSource ?? selectedItem.subtitle ?? "AI 会话"}${
-                          preview?.messages
-                            ? ` · ${preview.messages.length} 条对话`
-                            : ""
-                        }`
-                      : `${kindText(selectedItem.kind, selectedItem.ext)}${
-                          formatBytes(selectedItem.sizeBytes)
-                            ? ` · ${formatBytes(selectedItem.sizeBytes)}`
-                            : ""
-                        }`}
-                    {` · ${formatRelativeTime(selectedItem.modifiedSecs)}`}
-                  </span>
-                </div>
-
-                <div className="mt-1 flex items-center justify-between gap-3">
-                  <span
-                    className="truncate text-[13px] select-text"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    {selectedItem.kind === "ai_session" &&
-                    (selectedItem.workspaceDir || preview?.workspaceDir)
-                      ? selectedItem.workspaceDir || preview?.workspaceDir
-                      : selectedItem.path}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleAction("record_copy")}
-                    className="ui-transition shrink-0 inline-flex items-center gap-1 text-[13px] hover:opacity-80"
-                    style={{
-                      color: copied ? "var(--accent)" : "var(--text-secondary)",
-                    }}
-                  >
-                    {copied ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    {copied
-                      ? "已复制"
-                      : selectedItem.kind === "ai_session"
-                        ? "复制对话"
-                        : "复制路径"}
-                  </button>
-                </div>
-
-                {/* One Primary Action + Borderless Inline Developer Commands */}
-                <div className="mt-3 flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <button
-                      ref={openBtnRef}
-                      type="button"
-                      onClick={() => void handleAction("open")}
-                      className="ui-transition inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium hover:opacity-90"
-                      style={{
-                        backgroundColor: "var(--accent)",
-                        color: "var(--accent-ink)",
-                      }}
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      打开
-                      <span className="font-code">↵</span>
-                    </button>
-
-                    <div className="flex items-center gap-3 text-[13px]">
-                      <button
-                        type="button"
-                        onClick={() => void handleAction("ide")}
-                        className="ui-transition inline-flex items-center gap-1.5 hover:opacity-75"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        <Code2
-                          className="h-3.5 w-3.5"
-                          style={{ color: "var(--accent)" }}
-                        />
-                        IDE
-                        <span style={{ color: "var(--text-muted)" }}>
-                          Ctrl+E
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleAction("terminal")}
-                        className="ui-transition inline-flex items-center gap-1.5 hover:opacity-75"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        <Terminal
-                          className="h-3.5 w-3.5"
-                          style={{ color: "var(--accent)" }}
-                        />
-                        终端
-                        <span style={{ color: "var(--text-muted)" }}>
-                          Ctrl+T
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleAction("reveal")}
-                        className="ui-transition inline-flex items-center gap-1.5 hover:opacity-75"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        <FolderOpen
-                          className="h-3.5 w-3.5"
-                          style={{ color: "var(--accent)" }}
-                        />
-                        定位
-                        <span style={{ color: "var(--text-muted)" }}>
-                          Ctrl+O
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    {preview?.language === "markdown" && previewLines.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setMdRenderMode((m) =>
-                            m === "rendered" ? "source" : "rendered"
-                          )
-                        }
-                        className="ui-transition text-[13px] font-medium hover:opacity-80"
-                        style={{ color: "var(--accent)" }}
-                      >
-                        {mdRenderMode === "rendered" ? "查看源码" : "渲染预览"}
-                      </button>
-                    )}
-                    {selectedItem.kind !== "ai_session" &&
-                      !preview?.imageDataUrl &&
-                      !preview?.dirEntries &&
-                      !(
-                        preview?.language === "markdown" &&
-                        mdRenderMode === "rendered"
-                      ) &&
-                      previewLines.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setWrapLines((v) => !v)}
-                          className="ui-transition text-[13px] hover:opacity-80"
-                          style={{
-                            color: wrapLines
-                              ? "var(--accent)"
-                              : "var(--text-muted)",
-                          }}
-                        >
-                          {wrapLines ? "自动换行" : "横向滚动"}
-                        </button>
-                      )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Clean Open Preview Canvas */}
-              <div
-                tabIndex={-1}
-                className="flex-1 min-h-0 overflow-auto px-5 py-4 select-text"
-              >
-                {previewLoading ? (
-                  <p
-                    className="text-[13px]"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    正在读取预览内容...
-                  </p>
-                ) : preview?.error ? (
-                  <p className="text-[13px] text-rose-600 dark:text-rose-400">
-                    {preview.error}
-                  </p>
-                ) : preview?.kind === "ai_session" &&
-                  preview.messages &&
-                  preview.messages.length > 0 ? (
-                  <SessionPreview
-                    messages={preview.messages}
-                    toolSource={preview.toolSource}
-                    truncated={preview.truncated}
-                    highlightQuery={query}
-                    onCopyText={copyArbitraryText}
-                  />
-                ) : preview?.imageDataUrl ? (
-                  <ImagePreview
-                    src={preview.imageDataUrl}
-                    name={selectedItem.name}
-                    ext={selectedItem.ext}
-                    sizeBytes={preview.sizeBytes}
-                  />
-                ) : preview?.dirEntries ? (
-                  <DirectoryPreview
-                    entries={preview.dirEntries}
-                    truncated={preview.truncated}
-                    onDrillDown={handleDirDrillDown}
-                    onOpenEntry={(ent) => void handleOpenPathDirect(ent.path)}
-                  />
-                ) : preview?.binary ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center bg-precision-grid rounded-lg px-6">
-                    <p
-                      className="text-[14px] font-medium"
-                      style={{ color: "var(--text-primary)" }}
-                    >
-                      {preview.language === "image"
-                        ? "图片文件超过 4 MB 预览上限"
-                        : "二进制文件暂不提供文本预览"}
-                    </p>
-                    <p
-                      className="mt-1 text-[13px]"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      文件大小 {formatBytes(preview.sizeBytes)}，按 Enter 可直接用默认程序打开
-                    </p>
-                  </div>
-                ) : preview?.language === "markdown" &&
-                  mdRenderMode === "rendered" &&
-                  preview.content ? (
-                  <MarkdownPreview
-                    content={preview.content}
-                    truncated={preview.truncated}
-                    onCopyText={copyArbitraryText}
-                  />
-                ) : previewLines.length > 0 ? (
-                  <div
-                    className={`font-code text-[13px] leading-6 ${
-                      wrapLines ? "w-full" : "min-w-max"
-                    }`}
-                  >
-                    {previewLines.map((line, i) => (
-                      <div key={i} className="flex">
-                        <span
-                          className="w-9 shrink-0 pr-3 text-right select-none"
-                          style={{ color: "var(--text-muted)", opacity: 0.65 }}
-                        >
-                          {i + 1}
-                        </span>
-                        <pre
-                          className={`flex-1 ${
-                            wrapLines
-                              ? "whitespace-pre-wrap break-words"
-                              : "whitespace-pre"
-                          }`}
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          {renderHighlightedLine(
-                            line,
-                            preview?.language ?? null
-                          )}
-                        </pre>
-                      </div>
-                    ))}
-                    {preview?.truncated && (
-                      <p
-                        className="mt-3 pt-2 text-[13px]"
-                        style={{
-                          color: "var(--text-muted)",
-                          borderTop: "1px solid var(--border-hairline)",
-                        }}
-                      >
-                        文件较大，预览已截断至前 64 KB
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <p
-                    className="text-[13px]"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    暂无可预览内容
-                  </p>
-                )}
-              </div>
-            </>
-          ) : (
-            <div className="flex-1 flex flex-col items-center justify-center px-6 text-center bg-precision-grid">
-              <p
-                className="text-[14px] font-medium"
-                style={{ color: "var(--text-primary)" }}
-              >
-                选择左侧条目即可即时预览
-              </p>
-              <p
-                className="mt-1 text-[13px]"
-                style={{ color: "var(--text-muted)" }}
-              >
-                代码、文档、目录结构与开发者快捷动作一屏直达
-              </p>
-            </div>
-          )}
-        </section>
-          </>
-        )}
-        </main>
-      )}
-
-      {/* Single-line Status & Keyboard Bar */}
-      <footer
-        className="shrink-0 h-9 px-5 flex items-center justify-between text-[13px]"
-        style={{
-          backgroundColor: "var(--bg-subtle)",
-          borderTop: "1px solid var(--border-hairline)",
-          color: "var(--text-muted)",
-        }}
-      >
-        <div className="truncate">
-          ↑↓ 选择 · Alt+1~9 直达 · Ctrl+/ 语法速查 · Alt+P 预览 · Esc 隐藏
-        </div>
-        <div className="shrink-0 pl-4">
-          {toast ? (
-            <span style={{ color: "var(--accent)", fontWeight: 500 }}>
-              {toast}
-            </span>
-          ) : stats ? (
-            <span title={stats.roots.join("\n")}>
-              {stats.indexing
-                ? "索引扫描中..."
-                : `已索引 ${stats.totalEntries.toLocaleString()} 项${
-                    stats.sessionCount > 0
-                      ? ` (${stats.sessionCount} 会话)`
-                      : ""
-                  }${
-                    stats.ftsEnabled
-                      ? stats.ftsIndexing
-                        ? " · 正文同步中..."
-                        : stats.ftsDocCount > 0
-                          ? ` · 正文 ${stats.ftsDocCount} 篇`
-                          : ""
-                      : ""
-                  } · ${stats.lastIndexedMs} ms`}
-            </span>
-          ) : null}
-        </div>
-      </footer>
+        </footer>
+      </div>
 
       {helpOpen && (
         <SyntaxHelpModal
+          msg={msg}
           onTryExample={(example) => {
             setHelpOpen(false);
             setSettingsOpen(false);

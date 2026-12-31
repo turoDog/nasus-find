@@ -14,21 +14,21 @@
 
 Eine extrem schnelle Open-Source-Such-Workbench für Windows-Entwickler und KI-Power-User (entwickelt mit Rust + Tauri v2). Konzipiert als einheitlicher lokaler Einstiegspunkt, der schneller als die Windows-Suche ist und Entwicklungs- sowie KI-Workflows tiefgreifend unterstützt.
 
-> Aktueller Stand: MVP 2 abgeschlossen -- aufbauend auf dem kompakten 32-B-In-Memory-Index aus MVP 1.5, dem eigenständigen Nur-Lese-NTFS-MFT/USN-Dienst, Rich-Media-Vorschau und feingeschliffener Desktop-UX kommen Volltextsuche für lange KI-Unterhaltungen und Wissensordner auf Basis von `tantivy 0.27` + wörterbuchfreiem CJK-Bigram-Tokenizer, ein temporärer 15-MB-Schreibpuffer sowie strukturierte `fts:`-Highlight-Snippets hinzu.
+> Aktueller Stand: MVP 2 & Command-Deck-UI-Überarbeitung abgeschlossen -- aufbauend auf dem kompakten 32-B-In-Memory-Index, dem eigenständigen Nur-Lese-NTFS-MFT/USN-Dienst und der Volltextsuche mit `tantivy 0.27` + wörterbuchfreiem CJK-Bigram kommen eine einzeilige Befehlsleiste, 8 vollflächige Hell-/Dunkel-Themes, 4 dynamische Hintergründe, ein themenreaktives Radar-Pulse-Vektorlogo samt Tray-Icon sowie zweisprachige UI (zh-CN / English) hinzu.
 
 ## Vorschau
 
-**Helles Design -- Volltextsuche und Sofortvorschau von KI-Gesprächen**
+**Warmes Pergament (Hell) -- Volltextsuche und Sofortvorschau von KI-Gesprächen**
 
-![Helles Design -- Volltextsuche und KI-Gesprächsvorschau](../images/showcase-light.png)
+![Warmes Pergament Hell -- Volltextsuche und KI-Gesprächsvorschau](../images/showcase-light.png)
 
-**Dunkles Design -- Wissensdatenbank-Volltexthervorhebung und gerenderte Markdown-Vorschau**
+**Mitternachtskobalt (Dunkel + Glühwürmchen) -- Wissensdatenbank-Hervorhebung und Markdown-Vorschau**
 
-![Dunkles Design -- Wissensdatenbank-Hervorhebung und Markdown-Vorschau](../images/showcase-dark.png)
+![Mitternachtskobalt Dunkel -- Wissensdatenbank-Hervorhebung und Markdown-Vorschau](../images/showcase-dark.png)
 
-**Einstellungen -- Lokale Nur-Lese-KI-Indexierung, Wissensordner und Frecency**
+**Nordischer Kiefernwald (Einstellungen) -- 8 Farbthemes, 4 dynamische Hintergründe, Sprache & Indexmodus**
 
-![Einstellungen -- Lokale KI-Sitzungen und Wissensordner](../images/showcase-settings.png)
+![Nordischer Kiefernwald Einstellungen -- Aussehen, dynamische Hintergründe & Indexmodus](../images/showcase-settings.png)
 
 ## Hauptfunktionen
 
@@ -37,6 +37,7 @@ Eine extrem schnelle Open-Source-Such-Workbench für Windows-Entwickler und KI-P
 - **Pinyin- und CamelCase-freundlich**: Native Unterstützung für vollständiges Pinyin / Initialen, CamelCase-Abkürzungen, zusammengesetzte Windows-Suchsyntax, automatische Abwertung von `.gitignore`- und Rauschverzeichnissen sowie persistentes Frecency-Ranking.
 - **Lokale KI-Sitzungen (Nur-Lese) & Volltextsuche (MVP 2)**: Strikt schreibgeschützte Parser für lokale Antigravity-/Gemini-, Codex- und Claude-Code-Verläufe. Die integrierte Engine aus `tantivy 0.27` + wörterbuchfreiem CJK-Bigram/Unigram durchsucht vollständige lange KI-Gespräche und konfigurierte Wissensverzeichnisse (Markdown / Notizen / Code) per `fts:`, `fts:ai:`, `fts:doc:` oder über den oberen Volltext-Tab -- inklusive hervorgehobener Snippets und automatischer Positionierung auf die passende Gesprächsrunde. Der 15-MB-`IndexWriter` wird nach jedem Commit sofort freigegeben und synchronisiert inkrementell per Fingerabdruck, ohne jemals die gesamte Festplatte im Volltext zu scannen.
 - **Sofortige Rich-Media-Vorschau & effiziente Bedienung**: Syntax-Highlighting für Code, Umschaltung zwischen gerendertem Markdown und Quelltext, direkte Bildvorschau bis 4 MB (inkl. Sandbox-SVG), sortierter Ordner-Drilldown (Einzelklick zum Navigieren / Doppelklick zum Öffnen), entfernbare Filter-Chips, Suchverlauf und ziehbare, gespeicherte Trennlinie.
+- **8 vollflächige Themes, dynamische Hintergründe & zweisprachige UI**: System-/Hell-/Dunkel-Modus kombiniert mit 8 abgestimmten Farbthemes, themenreaktivem Radar-Pulse-Vektorlogo, sofortiger Umschaltung zwischen vereinfachtem Chinesisch und Englisch sowie 4 optionalen Ambient-Effekten (Gewitterregen mit Fenstertropfen, Erster Schnee mit Schneedecke, Sternschnuppen und Glühwürmchen mit Leuchtring an der Trennlinie; standardmäßig aus mit 0 KB und automatischer Pause im Hintergrund).
 - **Vollständiges Windows-Desktop-Erlebnis**: Einzelinstanz-Schutz mit Fokus-Weckfunktion bei erneutem Start, automatisches Ausblenden bei Fokusverlust (mit Schutz für native Dialoge), echte IDE-Erkennung (Cursor / VS Code / IntelliJ IDEA, ohne Konsolen-Flackern), anpassbarer globaler Shortcut und UAC-freier Autostart.
 
 ## Installation & Bau aus dem Quellcode

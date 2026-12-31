@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { Messages } from "./i18n";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -12,11 +13,13 @@ export function ImagePreview({
   name,
   ext,
   sizeBytes,
+  msg,
 }: {
   src: string;
   name: string;
   ext: string | null;
   sizeBytes: number;
+  msg: Messages;
 }) {
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -66,7 +69,7 @@ export function ImagePreview({
         style={{ color: "var(--text-muted)" }}
       >
         <span>
-          {(ext ?? "image").toUpperCase()} 图片
+          {msg.previewImageMeta(ext ?? "image", formatBytes(sizeBytes))}
           {dims ? ` · ${dims.w} × ${dims.h} px` : ""}
         </span>
         <span className="font-code">{formatBytes(sizeBytes)}</span>
