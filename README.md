@@ -1,5 +1,17 @@
 # nasus-find
 
+<p align="center">
+  <strong>简体中文</strong> |
+  <a href="docs/i18n/README.en.md">English</a> |
+  <a href="docs/i18n/README.ja.md">日本語</a> |
+  <a href="docs/i18n/README.ko.md">한국어</a> |
+  <a href="docs/i18n/README.es.md">Español</a> |
+  <a href="docs/i18n/README.de.md">Deutsch</a> |
+  <a href="docs/i18n/README.ru.md">Русский</a> |
+  <a href="docs/i18n/README.fr.md">Français</a> |
+  <a href="docs/i18n/README.hi.md">हिन्दी</a>
+</p>
+
 面向 Windows 开发者与 AI 重度用户的开源极速搜索工作台（Rust + Tauri v2），旨在提供一个比系统搜索更快、比传统文件工具更懂开发者与 AI 工作流的本地统一入口。
 
 > 当前状态：MVP 2 已完工（在 MVP 1.5 32 B 紧凑内存索引、独立只读 NTFS MFT / USN 服务、富媒体预览与完整桌面体验之上，新增基于 `tantivy 0.27` + 零词典 CJK Bigram 的 AI 长对话与知识目录全文正文检索、15 MB 写缓冲用完即释与 `fts:` 结构化高亮片段）。
