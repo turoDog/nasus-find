@@ -4,6 +4,20 @@
 
 > 当前状态：MVP 2 已完工（在 MVP 1.5 32 B 紧凑内存索引、独立只读 NTFS MFT / USN 服务、富媒体预览与完整桌面体验之上，新增基于 `tantivy 0.27` + 零词典 CJK Bigram 的 AI 长对话与知识目录全文正文检索、15 MB 写缓冲用完即释与 `fts:` 结构化高亮片段）。
 
+## 界面预览
+
+**清爽银白外观 -- 全文正文检索与 AI 对话流即时预览**
+
+![清爽银白外观 -- 全文正文检索与 AI 对话预览](docs/images/showcase-light.png)
+
+**深空石墨外观 -- 知识库全文高亮与 Markdown 渲染预览**
+
+![深空石墨外观 -- 知识库全文高亮与 Markdown 渲染预览](docs/images/showcase-dark.png)
+
+**偏好设置 -- 本地 AI 只读索引、全文知识库管理与高频学习**
+
+![偏好设置 -- 本地 AI 会话与全文知识库目录管理](docs/images/showcase-settings.png)
+
 ## 核心特性
 
 - **紧凑并发索引引擎**：32 B `CompactNode` + 连续 UTF-8 `StringArena` + 稀疏 `PinyinPool` + 4 B 字符位掩码 L2 预筛 + 多线程分片 Top-K 检索；102 万合成节点实测常驻 **60.90 MB**，典型击键耗时 **1.92--13.31 ms**。
@@ -13,9 +27,15 @@
 - **富媒体即时预览与高效交互**：支持代码语法着色、Markdown 渲染 / 源码切换、4 MB 内图片直出预览（含 SVG 沙箱渲染）、目录排序列表单击钻取 / 双击打开、可移除复合筛选轻标签、搜索历史回溯及可拖拽记忆分栏。
 - **完整 Windows 桌面体验**：单实例保护与二次启动唤醒、失焦自动隐藏（含原生弹窗防误触守卫）、真实 IDE 探测（Cursor / VS Code / IntelliJ IDEA，零黑框）、自定义全局快捷键与零 UAC 开机自启。
 
-## 快速开始
+## 下载安装与源码构建
 
-开发环境前提：Windows 10/11、Rust（rustc / cargo）、Visual Studio C++ Build Tools、Node.js（已验证 v26+）、WebView2 Runtime（Windows 11 默认内置）。
+**直接安装（推荐）**：前往本仓库 [GitHub Releases](https://github.com/turoDog/nasus-find/releases) 下载对应版本安装包：
+
+- `nasus-find_0.1.0_x64-setup.exe`（NSIS 安装包，双击开箱即用，默认零 UAC 工作区模式）
+- `nasus-find_0.1.0_x64_en-US.msi`（Windows Installer 标准 MSI 安装包）
+- 如需解锁全盘百万级文件 NTFS 秒搜，可同步下载可选独立服务 `nasus-find-ntfs.exe` 放在与主程序同目录，在应用设置页点击「安装全盘服务」按需单次提权启用。
+
+**从源码开发与构建**：开发环境前提为 Windows 10/11、Rust（rustc / cargo）、Visual Studio C++ Build Tools、Node.js（已验证 v26+）、WebView2 Runtime（Windows 11 默认内置）。
 
 开发热重载启动（自动拉起 Vite 前端 + Tauri 窗口）：
 

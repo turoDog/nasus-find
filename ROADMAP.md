@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-MVP 2 全文正文检索（`tantivy 0.27` + 零词典 CJK Bigram + AI 长对话与知识目录增量同步 + `fts:` 高亮片段）已完成并验收，待按需打包发布 NSIS / MSI 安装包
+MVP 2 全文正文检索与 `v0.1.0` 正式版打包（NSIS / MSI / 便携版 / NTFS 服务 + README 演示截图）均已就绪并验收，待提交 README 截图更新并发布 GitHub Release
 
 ## 进行中
 
@@ -12,7 +12,7 @@ MVP 2 全文正文检索（`tantivy 0.27` + 零词典 CJK Bigram + AI 长对话�
 
 ## 待办
 
-- 开源发布打包：用 `npm.cmd run tauri build` 打出含 MVP 2 的 NSIS / MSI 安装包并视需要发布 GitHub Release
+- 发布首个开源 Release：提交 README 展示截图更新、打 `v0.1.0` 标签并上传 NSIS / MSI / `nasus-find-ntfs.exe` 至 GitHub Releases
 - NTFS 真机提权联调：按需在设置页点击「安装全盘服务」验证管理员权限下真实 NTFS 卷 MFT 扫描与 USN 实时同步
 
 ## 阻塞与待确认
@@ -20,6 +20,8 @@ MVP 2 全文正文检索（`tantivy 0.27` + 零词典 CJK Bigram + AI 长对话�
 - 无
 
 ## 最近完成
+
+- 2026-12-31 11:32：完成 `v0.1.0`（含 MVP 2 全文检索）正式发布打包与 README 展示图补齐，新增 3 张无隐私高清 2x 演示截图（`docs/images/showcase-{light,dark,settings}.png`，合计 640 KB）并更新 `README.md` 界面预览与 GitHub Releases 安装引导；打出完整 Release 产物（NSIS 3.89 MB、MSI 6.05 MB、免安装 `nasus-find.exe` 16.21 MB 与独立全盘服务 `nasus-find-ntfs.exe` 311.5 KB）
 
 - 2026-12-31 03:52：完成 MVP 2 全文正文检索全链路落地，新增 `crates/core/src/fts.rs`（`tantivy 0.27.0` 仅启用纯 Rust `mmap` / `lz4-compression`、零词典 `CjkMixedTokenizer` 混合单字/二元 Bigram 分词、15 MB 单线程 `IndexWriter` 写完即释、`manifest.json` 指纹增量同步与损坏索引自愈），支持只读索引本地 AI 长对话完整正文（上限 4 MB/会话）与指定知识库目录（`knowledge_roots`，单文件上限 2 MB、遵循 `.gitignore` 与 NUL 字节二进制拦截）；扩充 `AppConfig`（`enable_fts` / `knowledge_roots`）、`ParsedQuery`（`fts:` / `fts:ai:` / `fts:doc:` / `content:`）与 `read_session_preview_with_query` 深层命中轮次定位；前端新增顶部「正文」范围标签、结果行结构化高亮片段（零 HTML 注入）、AI 预览关键词高亮、设置页全文索引状态/磁盘占用/知识库管理区与速查浮层示例
 
@@ -38,6 +40,8 @@ MVP 2 全文正文检索（`tantivy 0.27` + 零词典 CJK Bigram + AI 长对话�
 - 2026-12-27 00:50：完成项目目录初始化、Git 仓库建立（`main` 分支）与根文档（`.gitignore`、`AGENTS.md`、`README.md`、`ROADMAP.md`、`docs/architecture.md`）落盘
 
 ## 最近验证
+
+- 2026-12-31 11:32：`v0.1.0` 正式版发布产物与展示截图验收，`npm.cmd run tauri build -- -- -j 1` 与 `cargo build -p nasus-find-ntfs --release -j 1` 全量构建通过（产出 `nasus-find_0.1.0_x64-setup.exe` 3.89 MB、`nasus-find_0.1.0_x64_en-US.msi` 6.05 MB、`nasus-find.exe` 16.21 MB、`nasus-find-ntfs.exe` 311.5 KB 及完整 SHA-256）；独立发布版 `nasus-find.exe` 隔离 `APPDATA` 3 秒实机冒烟通过（`alive=True`、`title=nasus-find`、`ftsOk=True`）；3 张 `docs/images/showcase-*.png` 截图经无头 Edge 渲染并人工逐张核验构图与无隐私信息通过
 
 - 2026-12-31 03:52：MVP 2 全量工程与视觉验证，`cargo test --workspace -j 1`（13/13 全绿，含 75 轮超长 AI 对话深层正文与 CJK Bigram 片段高亮、单字/英文检索、来源/后缀/排除词过滤、增量跳过与单文件增删同步、深层对话预览定位及损坏索引目录自愈）、`cargo clippy --workspace --all-targets -j 1 -- -D warnings`（全 3 crate 零警告）、`npm.cmd run build` 零错误、`cargo build -p nasus-find -j 1` 完整链接通过（debug 二进制 24.56 MB）、940×600 无头 Edge 4 场景真实渲染截图验收 0 报错（覆盖浅/深色「正文」标签高亮片段、设置页全文检索配置区与 `Ctrl+/` 速查浮层），以及 `nasus-find.exe` 隔离 `APPDATA` 实机启动 3 秒冒烟通过（`alive=True`、`title=nasus-find`、`ftsCreated=True`）；注：本次未重打 NSIS / MSI 发布安装包，待提交后按需执行 `npm.cmd run tauri build`
 
